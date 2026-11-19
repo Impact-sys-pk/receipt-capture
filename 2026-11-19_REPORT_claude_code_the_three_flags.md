@@ -255,7 +255,8 @@ Client_007  Personal (notional)         -100.68   Equity:3200-CapitalIntroduced:
     changed the guard, which is not mine to change. I mention it in case a later test needs that
     name.
   - **The fixture fix is committed separately,** with this addendum.
-- **After the second commit:** see the line below.
+- **After the second commit `2e1f58f`: `2033 passed, 2 skipped, 1669 subtests passed in 125.80s`.**
+  This is the run that counts. The change to this line adds no file, so no further run is needed.
 
 The commit is made with explicit paths, because the index already holds a staged rename,
 `2026-11-14_HANDOVER_consultant_session.md -> archive/...`, that is not mine. Committing by path

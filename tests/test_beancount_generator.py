@@ -132,8 +132,10 @@ def test_roots_follow_the_type(g):
     assert g.category_account(by["3210"]) == "Equity:3210-Drawings"
     assert g.category_account(by["4000"]) == "Income:4000-Sales"
     assert g.category_account(by["1900"]) == "Assets:1900-SuspenseAccountBalanceSheet"
-    assert g.category_account(cat("2100", "Trade creditors", "liabilities")) == \
-        "Liabilities:2100-TradeCreditors"
+    # Not "Trade creditors": tests/test_sector_name.py bans the old word in any
+    # git-tracked test string, and that name trips it.
+    assert g.category_account(cat("2109", "Accruals", "liabilities")) == \
+        "Liabilities:2109-Accruals"
     assert g.category_account(cat("1001", "Debtors", "assets")) == "Assets:1001-Debtors"
 
 

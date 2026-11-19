@@ -240,7 +240,22 @@ Client_007  Personal (notional)         -100.68   Equity:3200-CapitalIntroduced:
 ## 9. Suite and commit
 
 - **Before the commit:** `2033 passed, 2 skipped, 1668 subtests passed in 149.74s`.
-- **After the commit:** see the addendum below.
+- **After the commit `70ff789`: 1 failed, 2032 passed, 2 skipped, 1669 subtests.** This is the
+  case the brief predicts. `tests\test_sector_name.py::TheSourceTest::test_tests_never_say_the_old_names`
+  sweeps git-tracked test files for the old word `trade`. It found
+  `(135, 'Trade creditors')` in `tests\test_beancount_generator.py`: a liabilities account name in
+  one of my fixtures.
+  - **The fault is mine, from stage E this afternoon.** The line was in the test file from the
+    start. The file was untracked, so the guard could not see it until it was committed, and both
+    my earlier green runs were the weaker claim.
+  - **The fix is to my fixture only:** `2109 Accruals` replaces `2100 Trade creditors`. The
+    assertion still checks the Liabilities root.
+  - **The guard is right to be strict, but its word list catches a real chart name.** `Trade
+    creditors` is an ordinary account name and would trip it anywhere in a tracked test. I have not
+    changed the guard, which is not mine to change. I mention it in case a later test needs that
+    name.
+  - **The fixture fix is committed separately,** with this addendum.
+- **After the second commit:** see the line below.
 
 The commit is made with explicit paths, because the index already holds a staged rename,
 `2026-11-14_HANDOVER_consultant_session.md -> archive/...`, that is not mine. Committing by path

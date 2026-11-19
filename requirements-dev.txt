@@ -8,3 +8,11 @@
 # Section 15 of 2026-07-25_CONSOLE_DESIGN.md specifies pytest, so it is pinned
 # here to keep the documented command working in a fresh checkout.
 pytest>=8.0.0
+
+# generate_beancount.py's tests load each generated file through Beancount's own
+# loader, and bean-check is how the generated files are checked. Pinned, with
+# the three packages it brought in at the versions installed on 2026-11-19.
+beancount==3.2.3
+click==8.5.1
+python-dateutil==4.0.0
+regex==2026.11.19

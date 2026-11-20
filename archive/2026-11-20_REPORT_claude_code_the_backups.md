@@ -138,9 +138,51 @@ not to raise `AGENTS.md` itself, and I am not raising it: this line only account
 |---|---|---|
 | `355d4c2` | part 1, code and tests, adds no file | No separate clean run. Each mutation run counted 2037 tests in all, with only the named tests failing. The run after `76762da` covers this commit. |
 | `76762da` | part 3, 26 renames and 2 files added | **after it:** `2037 passed, 2 skipped, 1670 subtests passed in 193.01s` |
-| last | this brief and this report into `archive\` | **after it:** see the line at the end |
+| `bc265bf` | this brief and this report into `archive\` | **after it:** `2035 passed, 4 skipped, 1670 subtests passed in 198.88s`, then on a rerun with `-rs`: **`1 failed, 2035 passed, 4 skipped, 1669 subtests passed in 191.01s`**. See flag 0. The cause is not in any commit of mine. |
 
 ## Flags
+
+0. **The live pipeline has had no VAT rate table since 13:29 GMT today. This is the one that
+   matters.**
+   - **What happened.** `C:\Users\PDK7\OneDrive - Intellitax Accounting Limited\Intellibills\Charts\`
+     was republished at 13:29 (`PUBLISHED.txt` reads `2026-11-20 13:29 GMT`). The bundle now
+     carries `vat_treatments.csv` and **no `vat_rates.csv`**. Listed read-only at 13:3x.
+   - **What reads it.** `worker\vat_rates.py` reads `VAT_RATES_FILENAME = "vat_rates.csv"`.
+     `load_rates()` logs an ERROR and returns an empty table. Its own docstring says the receipts
+     then "go to Review instead". **So from 13:29, every receipt with a VAT figure goes to Review**,
+     while the pipeline is running.
+   - **What caught it.** `tests\test_vat_rates.py::RealBundleRatesTest` now skips its two tests:
+     "no VAT rate table at ...\Charts". That turned 2037 passed and 2 skipped into 2035 and 4. On the
+     rerun, `tests\test_conftest_redirect.py::LivePathsSurviveTest::test_the_real_bundle_classes_are_not_skipping`
+     **failed, as it was written to**. It exists so a skip cannot pass as success. The first run
+     showed only the two skips; the guard failed on the second. Why one run failed and the other did
+     not is not established. It may depend on test order.
+   - **The new file is not a drop-in replacement.** Its header is the same, `name,rate,start,end`,
+     but three rows have no rate: `Exempt`, `Not set` and `Outside scope`. `_parse_rates()` logs an
+     ERROR for each row whose rate is not a number. Read from `worker\vat_rates.py`.
+     `vat_treatments.csv`, read whole:
+     ```
+     name,rate,start,end
+     Standard,20,,
+     Reduced,5,,
+     Zero-rated,0,,
+     Hospitality (2020-21),5,2020-07-15,2021-09-30
+     Hospitality (2021-22),12.5,2021-10-01,2022-03-31
+     Family Attractions (2026),5,2026-06-25,2026-09-01
+     Exempt,,,
+     Not set,,,
+     Outside scope,,,
+     ```
+   - **Recommendation, and the obvious fix is on the publishing side.** The bundle should carry
+     `vat_rates.csv` again, alongside `vat_treatments.csv`, until the pipeline is changed to read the
+     new list. The pipeline's contract was never changed, and restoring the file restores
+     everything. That is item 62's work and the consultant session's.
+   - **The pipeline-side alternative needs a decision rather than a one-line edit.** It would point
+     `VAT_RATES_FILENAME` at `vat_treatments.csv` and treat a blank rate as "no rate" rather than an
+     error. I have changed nothing.
+   - **I did not check whether the pipeline is running now**, or whether any receipt has gone to
+     Review for this reason since 13:29. Both are read-only checks, `run.log` and a query, and I can
+     do them on your yes.
 
 1. **`2026-11-14_LIST_outstanding_items.md` has uncommitted changes** from the consultant session's
    work today. I left them alone, because that work is in progress.

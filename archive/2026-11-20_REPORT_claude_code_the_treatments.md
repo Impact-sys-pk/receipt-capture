@@ -217,7 +217,7 @@ not in this brief.
 |---|---|
 | Before `ec4deb1`, the whole suite | `2042 passed, 2 skipped, 1670 subtests passed in 170.18s` |
 | `ec4deb1`, part 1, adds no file | (the run above is of exactly this tree) |
-| This report and its brief into `archive\`, which adds files | see the line at the end |
+| `fe33b66`, this report and its brief into `archive\`, which adds files | **after it:** `2042 passed, 2 skipped, 1670 subtests passed in 199.39s`. The two skips are the long-standing ones: the symlink privilege in `tests\test_discard_sidecar_and_cli.py` and the fixture regeneration switch in `tests\test_review_seam.py` |
 
 **Green, as the brief predicted.** The two VAT tests that skipped this morning now run, against
 `vat_treatments.csv`. The skip-guard in `tests\test_conftest_redirect.py` passes too.

@@ -546,11 +546,20 @@ UNKNOWN_CLIENT_ID = "UNKNOWN"
 DEFAULT_CURRENCY = "GBP"
 
 # VAT_RATES and VAT_RATES_IMPLIABLE were here until 2026-09-05. Item 163: the
-# rates are published into CHARTS_DIR as vat_rates.csv by publish_master.py, and
-# holding a second copy here was the two-copies fault the one-bundle arrangement
-# of amendment 194 exists to prevent. worker/vat_rates.py reads the published
-# table; impliable_rates() there is what VAT_RATES_IMPLIABLE was, and it returns
-# the same (0.05, 0.2) against the table published on 2026-09-05.
+# ~~rates are published into CHARTS_DIR as vat_rates.csv by publish_master.py~~
+# rates were published into CHARTS_DIR as vat_rates.csv until 2026-11-20. From
+# that day publish_master.py publishes vat_treatments.csv instead, generated from
+# the Rules sheet and from vat_rates.csv, which is now a source file only, in
+# C:\Users\PDK7\OneDrive - Intellitax Accounting Limited\IntelliCharts\. Neither
+# bundle holds vat_rates.csv: not Intellibills\Charts\ and not
+# IntelliBooks\Charts\, both under
+# C:\Users\PDK7\OneDrive - Intellitax Accounting Limited\. Holding a second
+# copy here was the two-copies fault the one-bundle arrangement of amendment 194
+# exists to prevent.
+# worker/vat_rates.py reads the published ~~table~~ treatment list;
+# impliable_rates() there is what VAT_RATES_IMPLIABLE was, and it returns the
+# same (0.05, 0.2) against the table published on 2026-09-05 and against the
+# treatment list published on 2026-11-20.
 #
 # Kept as a comment rather than deleted silently, for the reason
 # worker/database/repository.py:317 was: the deleted dict's keys were design

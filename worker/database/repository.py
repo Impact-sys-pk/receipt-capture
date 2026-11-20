@@ -650,7 +650,7 @@ class Repository:
         """
         now = datetime.now(timezone.utc).isoformat()
         notes_str = ", ".join(validation_notes) if validation_notes else None
-        # Step 10p part one. Serialised here rather than at the nine call sites,
+        # Step 10p part one. Serialised here rather than at each call site,
         # so one place decides the stored format and `worker\line_items.py`
         # stays the only thing that knows it. None where there are no lines,
         # never "[]": "no item lines" has one representation.

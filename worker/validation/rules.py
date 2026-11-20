@@ -3,6 +3,7 @@ from datetime import date, datetime
 from typing import List
 
 from worker.extraction.base import ExtractionResult
+from worker.extraction.postprocess import gross_not_established_note
 
 # One penny, sub-step 10g.1 and design document 18.4, changed 2026-09-04 from 0.02.
 # 18.9 had listed the change as cancelled and the code had never moved either way.
@@ -105,8 +106,21 @@ def validate(result: ExtractionResult) -> ValidationResult:
         notes.append("missing supplier_name")
     if not result.invoice_date:
         notes.append("missing invoice_date")
+    # The gross case. Paul's decision of 2026-11-20 at 21:08 GMT. A figure and a
+    # VAT figure that did not verify as a gross and its VAT leave the gross
+    # missing, and the note establish_gross_from_vat() wrote says why, with the
+    # implied percentage. The note joins validation_notes, which reach the books,
+    # and below the case counts as a receipt with a figure when the status is
+    # chosen. Asked only where the gross is missing, so a stray note beside a
+    # gross does nothing. Every other missing gross is unchanged.
+    gross_note = (gross_not_established_note(result.details)
+                  if result.gross_amount is None else None)
+    has_figure = result.gross_amount is not None or gross_note is not None
+
     if result.gross_amount is None:
         notes.append("missing gross_amount")
+        if gross_note is not None:
+            notes.append(gross_note)
 
     if result.invoice_date:
         try:
@@ -147,8 +161,9 @@ def validate(result: ExtractionResult) -> ValidationResult:
     if not notes:
         status = "ok"
     else:
-        # If gross is missing, this is unrecoverable
-        if result.gross_amount is None:
+        # If gross is missing, this is unrecoverable, unless it is the gross
+        # case above, where a person can decide what the figure was.
+        if not has_figure:
             status = "failed"
         # If supplier is missing but we have a valid gross and a valid invoice_date, route to review
         elif not result.supplier_name:
@@ -167,7 +182,7 @@ def validate(result: ExtractionResult) -> ValidationResult:
                 if unreadable_year(result.invoice_date) is not None:
                     date_valid = False
 
-            if date_valid and result.gross_amount is not None:
+            if date_valid and has_figure:
                 status = "needs_review"
             else:
                 status = "failed"

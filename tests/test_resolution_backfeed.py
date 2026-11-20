@@ -1714,8 +1714,11 @@ class SettledDespiteFailedChecksTest(BackfeedTestCase):
     def test_a_note_that_could_reach_the_other_five_is_refused_by_the_parser(self):
         """The safety property, and it is what bounds this change.
 
-        `validate()` can append seven distinct notes, enumerated from its own
-        syntax tree by `test_validate_can_append_exactly_seven_notes` below.
+        `validate()` can append ~~seven~~ **eight** distinct notes, enumerated
+        from its own syntax tree by ~~`test_validate_can_append_exactly_seven_notes`~~
+        `test_validate_can_append_exactly_eight_notes` below. **The eighth is
+        the gross case's own note, 2026-11-20, and it cannot reach this path at
+        all**: see that test.
         ~~six~~ ~~Four~~ **Five** of them need a shape
         `parse_resolution_note()` refuses, so `decided_by_operator` can never
         force one through. **The consequence that matters: it can only ever
@@ -1765,7 +1768,7 @@ class SettledDespiteFailedChecksTest(BackfeedTestCase):
                     finally:
                         repo.close()
 
-    def test_validate_can_append_exactly_seven_notes(self):
+    def test_validate_can_append_exactly_eight_notes(self):
         """The set the test above reasons about, enumerated rather than named.
 
         `CLAUDE.md`: a claim about a set is not verified by verifying its
@@ -1778,6 +1781,17 @@ class SettledDespiteFailedChecksTest(BackfeedTestCase):
         is recorded in the test above: the note joins the five the parser
         refuses, because `parse_resolution_note()` is one of that rule's own
         three doors. ~~six~~
+
+        **And again on 2026-11-20, the eighth.** Paul's decision that the gross
+        case goes to `needs_review` with its note in `validation_notes` added
+        `notes.append(gross_note)`. **`decided_by_operator` cannot force it
+        through, for two reasons, either sufficient.** It is appended only
+        beside `missing gross_amount`, which the parser already refuses. And it
+        is read out of `details`, which neither `ExtractionResult` the
+        resolution path builds carries: `resolve_receipt()` and
+        `_apply_filed_note()` in `worker\\resolution\\service.py`.
+        `tests/test_gross_case_review.py`'s `ResolutionPathCannotCarryTheNoteTest`
+        holds the second reason, so a `details=` added there goes red.
         """
         import ast
 
@@ -1791,7 +1805,7 @@ class SettledDespiteFailedChecksTest(BackfeedTestCase):
             ast.unparse(node.args[0]) for node in ast.walk(target)
             if isinstance(node, ast.Call)
             and ast.unparse(node.func) == "notes.append"})
-        self.assertEqual(len(appended), 7, appended)
+        self.assertEqual(len(appended), 8, appended)
         self.assertEqual(
             appended,
             ["'missing gross_amount'",
@@ -1801,7 +1815,8 @@ class SettledDespiteFailedChecksTest(BackfeedTestCase):
              "{expected}, got {actual}'",
              "f'implausible year {implausible}: {result.invoice_date}'",
              "f'invalid date: {result.invoice_date}'",
-             "f'{field} is negative: {val}'"])
+             "f'{field} is negative: {val}'",
+             "gross_note"])
 
 
 class ContractShapeTest(unittest.TestCase):

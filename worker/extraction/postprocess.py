@@ -164,7 +164,11 @@ def establish_gross_from_vat(net, vat, gross, details, recognised_rates, rate_al
       which is a fraction of a percentage point.
     - If it verifies, ACCEPT: gross is the figure, net is the figure less the VAT.
     - If it does not verify, CHANGE NOTHING and route to Review, with the implied
-      percentage in the note.
+      percentage in the note. **The routing is done by `validate()`**, which
+      finds the note with gross_not_established_note() below, sets
+      `needs_review` and puts the note into `validation_notes`. Until
+      2026-11-20 it did not, and the receipt was `failed` with the note in
+      `details` only.
 
     Three things this deliberately is not.
 
@@ -229,6 +233,33 @@ def establish_gross_from_vat(net, vat, gross, details, recognised_rates, rate_al
         logger.warning("gross could not be established, could not process the amounts", exc_info=True)
 
     return net, vat, gross, details
+
+
+# The note establish_gross_from_vat() writes when it changes nothing, matched by
+# its shape rather than by the word, so a model that happens to write the word
+# into its own `details` prose is not taken for it. Both forms the function
+# writes carry no parenthesis inside the brackets.
+_GROSS_NOT_ESTABLISHED_NOTE = re.compile(r"gross_not_established\([^()]*\)")
+
+
+def gross_not_established_note(details):
+    """The gross_not_established(...) note in `details`, or None. 2026-11-20.
+
+    Paul's decision of 2026-11-20 at 21:08 GMT: a receipt whose gross could not
+    be established goes to `needs_review` and this note goes into
+    `validation_notes`, which reaches the books, rather than staying only in
+    `details`, which nothing the operator sees reads. `validate()` in
+    `worker\\validation\\rules.py` is the caller, and it asks only where the
+    gross is missing.
+
+    Here rather than in the validator because this module writes the note, so
+    one module knows its shape. The last match is taken: the note is appended
+    after the model's own `details`, and only date notes follow it.
+    """
+    if not isinstance(details, str):
+        return None
+    found = _GROSS_NOT_ESTABLISHED_NOTE.findall(details)
+    return found[-1] if found else None
 
 
 def resolve_invoice_date(invoice_date, invoice_date_raw, details, prefer_dayfirst):

@@ -27,7 +27,11 @@ ERROR rather than an exception when it cannot be read.
 verifies nothing. Every receipt that yields a figure and a VAT figure and no
 gross then fails verification in `establish_gross_from_vat()`, which changes no
 amount and routes the receipt to Review with `gross_not_established`. Nothing is
-rewritten wrongly and a person looks at every one. **That is the safe direction
+rewritten wrongly and a person looks at every one. **True from 2026-11-20 at the
+status as well as on screen**: `validate()` sets `needs_review` and carries the
+note, with its implied percentage, in `validation_notes` to the books. Before
+that the receipt was `failed` and the note sat in `details`, which nothing the
+operator sees reads. **That is the safe direction
 and it is deliberate.** There is no hardcoded fallback list, because a fallback
 list is the second copy this whole item exists to remove.
 

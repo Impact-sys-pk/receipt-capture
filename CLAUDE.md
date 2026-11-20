@@ -451,6 +451,20 @@ Added 2026-08-21, moved here from the outstanding items list because it is a hab
 
 **The lock is `C:\Intellibills\pipeline.lock`, outside OneDrive. Moved there 2026-09-07 by amendment 248, commit `bac4292`, because process state belongs on the unsynced side with the database and the logs.** ~~`Intellibills\pipeline.lock`~~ **The old path is orphaned and Paul deletes it once.** **A leftover lock is normal and is not a fault. Do not raise it.** Paul starts the pipeline on demand and closes the console window, which is a `CTRL_CLOSE_EVENT` and does not run `release_lock()`, so the lock outlives every session. ~~and `acquire_lock()` clears it at the next start.~~ **That clause was the reassurance and is now the defect, struck 2026-09-07 by amendment 248.** `acquire_lock()` clears the lock at the next start **whether or not the process it names is alive**, because `_is_process_running()` cannot see a process outside its own tree: `signal.CTRL_C_EVENT` is `0` on Windows, so `os.kill(pid, 0)` is the console-event branch and raises `OSError [WinError 87]` for anything else, which is swallowed as `False`. **67 starts in five weeks, 63 stale removals, 0 refusals ever**, counted over the whole of `C:\Intellibills\logs\run.log`. ~~A fix is briefed as `PROMPT_claude_code_2026-09-07_lock_guard_fix.md`; until it lands, two pipelines can run at once and nothing stops them.~~ **FIXED 2026-09-07 by amendment 249, commit `e6fc821`. `acquire_lock()` now clears a lock only when the process it names has gone or its pid has been reused, and refuses when that process is genuinely alive.** `_is_process_running()` asks `OpenProcess` and `GetExitCodeProcess` rather than `os.kill(pid, 0)`, and the `started_at` the lock has always carried is compared against the process's creation time so a recycled pid cannot block a start. **`release_lock()` deletes only a lock naming its own pid.** **The first refusal in 71 starts across five weeks appeared at 10:39:15 on 2026-09-07.** **What Paul will see change**: running `IntelliBooks.bat` while a pipeline is already up now opens a console window that prints `Another pipeline process is already running` and exits, instead of quietly starting a second one. ~~The launcher's own guard is still broken and is a separate change.~~ **Corrected 2026-09-07 by amendment 250, twice over.** **The consultant session asserted three times that the launcher's `tasklist` guard is broken and never tested it.** What is established is that 16 starts happened on 2026-09-06 in clusters of three and four inside minutes, and that Paul runs the launcher repeatedly and leaves the console window open; **why the guard does not stop that is not established.** **And the launcher is not Paul's to fix**: `IntelliBooks.bat` sits in `IntelliBooks\App\` beside `IntelliBooks-Desktop-v3.html`, which the consultant session writes. **The diagnosis is moot in any case.** The pipeline now refuses on its own, so a second launch opens a window that prints the refusal and exits, which is cosmetic. **The launcher is being rewritten to read `C:\Intellibills\pipeline.lock` instead of guessing with `tasklist`.** **This was raised twice as a defect, as outstanding items 26 and 104**, and the second time it was reasoned about as "either a run has held the lock for twenty hours or the lock is stale for the second time in two days". Neither was right. The answer is written here rather than only in a closed item, because a session that sees the file on disk is not reading the closed items.
 
+### Deleting receipts and sending the same documents again
+
+Agreed with Paul 2026-11-15, before he did it, and written down because the trap in it is silent.
+
+**The trap: a byte-identical file is refused while the receipt it matches is still `ok`.** `Repository.find_blocker_by_hash()` blocks on `config.HASH_DUPLICATE_STATUSES`, which is `ok` and `bank_attachment`. **Delete in IntelliBooks Desktop writes a resolution note; the pipeline applies it on its next poll, up to five minutes later.** Until it does, the receipt is still `ok` and a re-upload in that window is refused. **On the capture route the refusal is quiet**: the inbox pair moves to `Processed\` and nothing says so on screen.
+
+**The order, and the first step is the one that gets skipped:**
+
+1. Delete the receipts in Desktop, ticking **Also delete the copy in the client folder** where the same documents are coming back, or the client folder ends up with two copies once the new ones are posted. **Wait for the toast**: one note is written per receipt and a note not yet written cannot be applied.
+2. Close the pipeline console window, then run `IntelliBooks.bat`. **A start polls once before it sleeps**, which is what applies the notes. **Running the bat while a pipeline is up does nothing**: `acquire_lock()` refuses and the window prints `Another pipeline process is already running`. Waiting for the next scheduled poll does the same job.
+3. Check the receipts read `discarded` before uploading. A discarded receipt does not block a resend, on Paul's decision of 2026-09-10.
+
+**The document in the store is never deleted.** `discard_receipt()` in `worker\resolution\service.py` says so on every path; the tickbox deletes only the copy under `Clients\`, and `filed_path` is cleared either way.
+
 ### Section 16 states every status twice, so check them against each other
 
 Added 2026-09-14. **`2026-07-25_BUILD_STATUS.md` carries a step's status in the table near the top
@@ -482,6 +496,18 @@ Added 2026-08-21 on Paul's instruction. **A spent file moves into `archive\` in 
 ### Do not cite a line number in `config.py`
 
 Added 2026-09-07. **Name the constant or the function instead.** `config.py` gained `_required_root()` on 2026-09-06 and everything from the roots downwards moved by about thirty lines: `PRACTICE_ROOT` 33 to 68, `UNSYNCED_ROOT` 37 to 69, `CLIENTS_ROOT` 42 to 74, `RESOLUTIONS_DIR` 96 to 128, and the `mkdir` block 129 to 161. **56 `config.py:NN` citations sit across `CLAUDE.md`, `2026-07-25_CONSOLE_DESIGN.md` and `2026-08-20_LIST_settings_firm_and_client.md`**, counted on 2026-09-07, and almost all of them are now wrong. **They are not being retrofitted**, because the same thing will happen at the next refactor and a document full of refreshed numbers is a document that looks checked. **A name does not move.** The ones inside the amendment record are dated history and stay as written; live text gets the name. **This is the same fault as `app.py:775`**, which says a lock is acquired at line 282 and it is acquired at 681.
+
+### `receipt_events_INTELLITAX.ndjson` in `Backups\` is Paul's own history. Do not raise it
+
+Added 2026-11-14 on Paul's instruction, after it was raised once too often. **`Intellibills\Backups\` holds two event logs and both are his firm's own records.** Read 2026-11-14: `receipt_events_FIRM001.ndjson`, 70 rows, 2026-05-06 to 2026-07-29, holding `created`, `extracted` and `extraction_failed`; and `receipt_events_INTELLITAX.ndjson`, 59 rows, 2026-05-06 to 2026-07-26, holding `duplicate_skipped`, `unsupported_file_type`, `unknown_sender`, `created` and `extracted`. **No receipt id appears in both.** They are two halves of one period, split by which firm id the writer passed before `config.DEFAULT_FIRM_ID` replaced `app.py`'s four hardcoded `"INTELLITAX"` call sites.
+
+**They stay exactly as they are, and this is the decision rather than a deferral.** They are backups, nothing in production or in `IntelliBooks-Desktop-v3.html` reads them, and renaming or merging a record to tidy a filename falsifies history that is true of its date. **Paul's rule that the name appears only with reference to his firm is satisfied: this IS his firm, under an id that was wrong at the time.**
+
+**A session that finds either file says nothing about it.**
+
+### `AGENTS.md` on disk is not a fault. Do not raise it
+
+Added 2026-11-14 on Paul's instruction, in his words: "stop flagging this. it is irritating but harmless." **A Codex run writes a fresh `AGENTS.md` at the repository root. It is untracked and `.gitignore` line 37 ignores it, so nothing reads it and no `git add -A` can take it.** Amendment 564 records what it was and why it was removed. **A session that finds it on disk says nothing about it.**
 
 ### ~~Four~~ ~~Five~~ ~~Six~~ **Seven** traps that cost hours
 
@@ -541,7 +567,7 @@ comments had each numbered them differently. `worker\categorisation\engine.py` i
 
 0. **Rules** — condition-based matching, the only layer a person authors by hand
 1. **Client lookup** — exact match in this client's vendor mappings
-2. **Firm lookup** — exact match in the firm's shared pool, by `business_type`
+2. **Firm lookup** — exact match in the firm's shared pool, by ~~`business_type`~~ **`sector`, renamed 2026-11-17 by item 40**
 3. **Fuzzy client** — similarity against this client's mappings, 0.70 threshold
 4. **Fuzzy firm** — similarity against the firm's pool, same threshold
 5. **AI suggestion** — only if `enable_ai_fallback` is on, and **it may suggest only from the
@@ -557,7 +583,7 @@ comments had each numbered them differently. `worker\categorisation\engine.py` i
 
 - Preserves all vendor variants with UUID keys (audit trail)
 - Fast lookups via `idx_client_vendor_key` on (client_id, vendor_key) and `idx_firm_vendor_key` on
-  (business_type, vendor_key). ~~indexes on (client_id, vendor_code)~~ **Corrected 2026-09-11: the
+  ~~(business_type, vendor_key)~~ **(sector, vendor_key), renamed 2026-11-17 by item 40**. ~~indexes on (client_id, vendor_code)~~ **Corrected 2026-09-11: the
   rename of 2026-09-06 retired `vendor_code`, and this line was the same drift as the schema section
   above, outside it. Read off `schema.py`'s own `CREATE INDEX` statements.**
 - Supports custom rules with regex conditions
@@ -606,7 +632,7 @@ IntelliBooks Desktop writes it and the pipeline only reads it, re-reading whenev
 time moves, 10d.35. **There is no `client_code` anywhere**, 10d.23 and Paul's ruling of 2026-09-02.
 
 **For email receipts:** the sender's address is looked up in `config.CLIENTS`, which holds one entry
-per address in each record's `emails` array. Found: `client_id`, `firm_id` and `trade` come from that
+per address in each record's `emails` array. Found: `client_id`, `firm_id` and ~~`trade`~~ **`sector`, renamed 2026-11-17 by item 40,** come from that
 record.
 
 **For inbox items:** **the client comes from the item's own sidecar, not from the folder it sat in.**
@@ -620,7 +646,7 @@ The phone app writes `client_id` into the sidecar and the desktop app writes one
 client, 10d.19. `firm_id` is not defaulted onto a record.
 
 **After intake:** the client can be reassigned in IntelliBooks Desktop, and categorisation can be
-steered by rules in `categorisations_client_rules`.
+steered by rules in ~~`categorisations_client_rules`~~ **`categorisation_rules`**, renamed and given a scope by step 10bu, commit `07f4e5b`.
 
 ### 4. Extraction Results
 
@@ -739,7 +765,7 @@ reading.**
 **Why that was worse than an ordinary stale document, and it is the reason the copy is gone rather
 than corrected a third time.** The name did not disappear, it moved. On `categorisations` the
 documented `vendor_key` no longer exists, so a query written from the document fails loudly. **On
-`categorisations_client_vendors`, `categorisations_firm_vendors` and `categorisations_client_rules` it
+`categorisations_client_vendors`, `categorisations_firm_vendors` and `categorisation_rules` it
 does exist and holds something else**, so the same query succeeds and returns the wrong column.
 Nothing errors and the answer is wrong.
 
@@ -820,7 +846,7 @@ row means it landed.
 10d.33. An audit row that cannot be written because the thing it describes has gone is worse than a
 dangling id, and **that is exactly when somebody wants the history**.
 
-**Layer 0 is `categorisations_client_rules`**, the only layer a person authors by hand. **Layer 1 is
+**Layer 0 is `categorisation_rules`**, the only layer a person authors by hand. ~~`categorisations_client_rules`~~ **Renamed by step 10bu, commit `07f4e5b`, because the old name described one scope of three and its `client_id NOT NULL` was wrong for the other two.** A rule now carries `scope` of `client`, `firm` or `sector` and one `scope_id`. **The old table is still in the live database, empty**, which is Claude Code's flag F5. **Layer 1 is
 `categorisations_client_vendors`**, this client's learned mappings. **Layer 2 is
 `categorisations_firm_vendors`**, the firm's shared pool. ~~**`categorisations_firm_vendors` holds 0
 rows and has no writer**: `upsert_firm_vendor()` exists and its only caller was deleted at amendment 234. Step 10m gives it one.~~ **Struck 2026-11-14, amendment 558, flag 5 of `2026-11-14_REPORT_claude_code_amendment_557_seven_items.md`. It holds 9 rows and it has a writer.** Step 10m built `_learn_firm_mapping_if_confirmed()`, which writes the pool automatically where the operator's code confirms the classifier's, and the 9 rows were read from the live database read-only on 2026-11-14. **Nine rows on nine distinct keys**, so no firm key holds two names today. **The operator has no lever on this table**: the Remember tick writes the client table only, which is why sub-step 10bs.10 publishes the client mappings to IntelliBooks Desktop and not these, Paul's decision of 2026-11-13 recorded as amendment 555.

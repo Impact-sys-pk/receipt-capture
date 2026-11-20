@@ -73,7 +73,7 @@ untouched.**
 
 **Amendment 117 says nine and this document carries eight. The ninth is accounted for and is not missing.**
 
-`categorisations_firm_vendors` keys on `business_type` and has no `firm_id`, so in a multi-firm product one firm's learned vendor mapping would apply to another firm's clients. **That is a leak rather than a tier**, which is why it was the one of the nine that got scheduled locally.
+`categorisations_firm_vendors` keys on ~~`business_type`~~ **`sector`, renamed 2026-11-17 by item 40,** and has no `firm_id`, so in a multi-firm product one firm's learned vendor mapping would apply to another firm's clients. **That is a leak rather than a tier**, which is why it was the one of the nine that got scheduled locally.
 
 It closed on 2026-08-21 as items 17 and 47 of the outstanding items list, on Paul's decision recorded as amendment 146: **a nullable `firm_id`, written and never read**, at sub-step 10d.39 of section 16. The unique key does not change, so the learned pool stays shared and no lookup changes.
 

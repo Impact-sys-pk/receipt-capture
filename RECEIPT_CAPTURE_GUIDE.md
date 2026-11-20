@@ -220,7 +220,7 @@ Everything is recorded in an SQLite database at `config.DB_PATH`, which is
 - **resolution_events** — the audit trail, one row per resolution whatever the entry point
 - **email_alerts** — one row per alert sent, which is what stops a second alert for the same email
 - **categorisations_client_vendors**, **categorisations_firm_vendors**,
-  **categorisations_client_rules** — layers 1, 2 and 0 of the categoriser
+  **categorisation_rules** — layers 1, 2 and 0 of the categoriser
 
 Current status values on a receipt: `pending`, `ok`, `failed`, `needs_review`, `possible_duplicate`, `retry_exhausted` (stuck for more than 7 days, automatic retry has given up, needs a person to look at it), `discarded` (confirmed as a genuine duplicate and deliberately not filed).
 
@@ -520,13 +520,13 @@ Fields the pipeline reads:
 - `firm_id` — **`FIRM001`.** ~~usually INTELLITAX~~ **Corrected 2026-09-04.** A record with no
   `firm_id` is refused and the pipeline never sees that client
 - `emails` — every address that client sends from, as an array
-- `trade` — `PHV_DRIVER`, `UNSPECIFIED` and so on
+- ~~`trade`~~ **`sector`, renamed 2026-11-17 by item 40** — `PHV_DRIVER`, `UNSPECIFIED` and so on. A record written before that date still says `trade`, and the pipeline reads it once, where `sector` is absent
 - `capture_token` — **a credential.** It is what the phone app authenticates with, it is per client
   and revocable, and it must never be published, pasted into a document or committed
 - `chart_code` — which published chart the classifier may suggest from, new on 2026-09-04
 - `entity_type`, `partners`, `phv`, `vat`, `year_end`, `mtd`, `mtd_basis`, `balance_sheet` — the
   client's own settings, used by IntelliBooks Desktop
-- **There is no `client_code` and no `business_type` column.** `trade` is the field
+- **There is no `client_code` and no `business_type` column.** ~~`trade` is the field~~ **Corrected 2026-11-17 by item 40: `sector` is the field**
 
 ---
 

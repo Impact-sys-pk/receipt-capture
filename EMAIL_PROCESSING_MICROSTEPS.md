@@ -203,9 +203,9 @@ and only read here:
 ```json
 {"client_id": "Client_004", "client_name": "Test Sole Trader",
  "client_folder_name": "Test Sole Trader", "firm_id": "FIRM001",
- "emails": ["pdk7@hotmail.co.uk"], "trade": "UNSPECIFIED", "chart_code": "SALE_OF_SERVICES"}
+ "emails": ["pdk7@hotmail.co.uk"], "sector": "UNSPECIFIED", "chart_code": "SALE_OF_SERVICES"}
 ```
-**No `client_code` and no `business_type` field.** `trade` is the field.
+**No `client_code` and no `business_type` field.** ~~`trade` is the field.~~ **Corrected 2026-11-17 by item 40: `sector` is the field.** A record written before that date still says `trade`, and the pipeline reads it once, where `sector` is absent.
 
 ### Example Scenarios:
 
@@ -218,7 +218,7 @@ and only read here:
   - `client_id` = `Client_004`
   - `firm_id` = `FIRM001`
   - `client_folder_name` = `Test Sole Trader`
-  - `trade` = `UNSPECIFIED`
+  - `sector` = `UNSPECIFIED`
 
 **Scenario B: unknown sender**
 - Email from: `stranger@example.com`
@@ -227,7 +227,7 @@ and only read here:
   - `client_id` = `UNKNOWN`, **a recorded conclusion and not a fallback**
   - `firm_id` = `FIRM001`
   - `client_folder_name` = `""`, **so nothing is filed into `Clients\` at all**
-  - `trade` = `UNSPECIFIED`
+  - `sector` = `UNSPECIFIED`
 - **An alert is sent once, tracked in `email_alerts`, and the email is moved to
   `INBOX.Unknown Sender`**
 
@@ -453,7 +453,7 @@ Call: `engine.categorise()`
 
 1. Takes supplier name: "Amazon"
 2. Takes client_id: "Client_002"
-3. Takes business_type: "ACCOUNTANCY"
+3. Takes sector: "ACCOUNTANCY"
 4. Looks up in vendor tables:
    - Client-specific mappings?
    - Firm-level mappings?
@@ -468,7 +468,7 @@ repo.save_categorisation(
     receipt_id=receipt_id,
     extraction_id=extraction_id,
     client_id=client_id,
-    business_type=categorisation.business_type,
+    sector=categorisation.sector,
     vendor_code=categorisation.vendor_code,
     suggested_code=categorisation.suggested_code,
     suggested_name=categorisation.suggested_name,
@@ -614,7 +614,7 @@ This prevents the same email/attachment pair from being processed again.
            Found on Client_004's emails array in Intellibills\clients.json
            client_id = "Client_004"
            firm_id = "FIRM001"
-           trade = "UNSPECIFIED"
+           sector = "UNSPECIFIED"
 
 10:05:03 — Save receipt record to database (status=pending)
            Save file: Intellibills\Documents\Client_004\2026\09\abc123_receipt.pdf

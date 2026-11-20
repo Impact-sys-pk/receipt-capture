@@ -76,11 +76,31 @@ accounts and 5 asset accounts.
 
 **On the capital additions, because the reasoning matters more than the list.** Layer 5 answered
 `0081 Motor vehicles - cars - additions` for a Halfords receipt. A gate on the amount was designed
-and then dropped: **a materiality threshold applies on the accruals basis only, under the cash basis
+and then dropped: ~~**a materiality threshold applies on the accruals basis only, under the cash basis
 capital spend is an expense, and Paul's judgement is that the number of items this applies to is
 relatively small.** So the classifier does not propose them, a capital purchase reaches a person,
 and there is no threshold logic to build or maintain. **Item 33, the materiality threshold, stays
-open and no longer blocks anything here.**
+open and no longer blocks anything here.**~~
+
+**SUPERSEDED 2026-11-16 BY PAUL'S DECISIONS OF THAT DAY. Amendment 55 of
+`2026-11-14_LIST_outstanding_items.md` carries them and this paragraph is wrong in three ways.**
+
+- **The threshold is decided and it is £50.** It was first decided on 2026-09-12 by amendment 349,
+  a week after this document was written, and `firms.json` has held `capitalisation_threshold: 50`
+  since. Paul restated it on 2026-11-16.
+- **It applies on both bases.** His reason: QuickBooks can switch a balance sheet or a profit and
+  loss between the cash basis and the accruals basis and back, and it could not do that if an asset
+  had been posted to expenses. **A capital item is written to assets whether the client is on the
+  cash basis or the accruals basis.**
+- **The classifier does propose one, and exactly one.** `0061 Office equipment - additions` is to
+  join the 66, making 67, with a fallback to an expense account. Above the threshold the receipt is
+  referred to Paul as a capital item and is never posted by the system; below it the fallback puts
+  it to a cost. **The five capital additions stay out**, which is what this paragraph got right:
+  putting them back would hand the model a car to choose again.
+
+**What this means for the cut above.** The removal of the five stands. The count of 66 becomes 67
+when item 55 is built, and the Private Hire Driver chart gained the office equipment class on
+2026-11-16 so that the account exists on every chart to land on.
 
 **On the four catch-alls, which were argued against and kept.** `7300 Motor expenses`,
 `7390 Other Vehicle expenses`, `7500 Printing, postage and stationery` and `8250 Sundry expenses`
@@ -156,7 +176,7 @@ documented in `CATEGORISATION.md`. **They stop at the first that answers.**
 1. `normalise_description()` then `extract_vendor_key()` turn the supplier into `vendor_code`
 2. **Layer 0**, client rules
 3. **Layer 1**, client vendor, exact on `(client_id, vendor_code)`
-4. **Layer 2**, firm vendor, exact on `(business_type, vendor_code)`
+4. **Layer 2**, firm vendor, exact on ~~`(business_type, vendor_code)`~~ **`(sector, vendor_key)`, renamed 2026-11-17 by item 40**
 5. **Layer 3**, fuzzy against the client's vendors, threshold 0.70
 6. **Layer 4**, fuzzy against the firm's, same threshold
 7. **Layer 5**, the AI. It is given the supplier name, the gross amount and the line items, and it
@@ -271,7 +291,7 @@ supplies`.**
   layers 1 to 4, which cannot fire while the tables are empty, and there is no `vendor_code` column.
   **So the table does not record which vendor an unmatched receipt was for**, which is the join a
   later measurement and the learning control both need
-- **`trade` is `UNSPECIFIED` on all five clients**, read from `Intellibills\clients.json`, so layer
+- **The sector is `UNSPECIFIED` on all five clients**, read from `Intellibills\clients.json`, so layer
   2's pool is one undifferentiated pool
 - **The remaining 65 fallbacks.** One is filled in. The rest are Paul's judgement, one pass down the
   list, and blank means Review in the meantime

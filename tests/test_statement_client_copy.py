@@ -338,6 +338,11 @@ class NothingWritesAJsonBesideAFileUnderClientsTest(unittest.TestCase):
                 # `Intellibills\`, sub-step 10d.54, because a receipt awaiting
                 # a human is work in progress rather than a client document.
                 "filing.py::file_review",
+                # Writes the stage D migration's `.bak-before-lines-migration`
+                # backup beside a books file under `IntelliBooks\Books\`, not a
+                # `.json` and nothing under `Clients\`. Matched on `SUFFIX`.
+                # Paul's answer, 2026-11-19.
+                "migrate_2026_11_19_books_to_lines.py::migrate_file",
             },
             "the set of places that compose a `.json` name beside another file "
             "has changed. Found:\n" + report +

@@ -56,8 +56,16 @@ CATEGORIES = [
     # on import. Brief of 2026-11-19 evening, part 2.
     cat("1900", "Suspense account - balance sheet", "assets"),
     cat("9995", "Uncategorised", "expenses"),
+    cat("2109", "Accruals", "liabilities"),
 ]
 PERSONAL = "Equity:3200-CapitalIntroduced:PersonalNotional"
+
+# Paul's example of 2026-11-20: an accrued expense at the opening date is a
+# debit to the expense and a credit to accruals, and touches no bank.
+ACCRUAL = {"id": 31, "date": "2026-04-06", "desc": "Opening balances", "status": "new",
+           "openingBalance": True, "receiptId": None, "transferId": None,
+           "lines": [{"category": "7301", "amount": -120, "vat": None, "vatRate": "Auto"},
+                     {"category": "2109", "amount": 120, "vat": None, "vatRate": "Auto"}]}
 
 # Shaun's 2026-09-21 Shell transaction in the lines shape, section 3 of the note.
 SHELL = {"id": 1, "date": "2026-09-21", "desc": "Shell Co-op Harborne", "status": "new",
@@ -193,6 +201,34 @@ def test_no_capital_account_is_needed_where_the_personal_account_is_not_posted_t
     without = [c for c in CATEGORIES if c["code"] != "3200"]
     _, post = postings_of(g.generate(books(SALE, categories=without)))
     assert ("2", "Assets:1200-BankCurrent") in post
+
+
+# ---- an opening position with no bank line -------------------------------------
+
+def test_an_opening_position_with_no_bank_line_is_accepted(g):
+    """Paul's decision of 2026-11-20, as the accounting authority."""
+    _, post = postings_of(g.generate(books(ACCRUAL)))
+    assert post == {("31", "Expenses:7301-FuelAndOil"): Decimal("120.00"),
+                    ("31", "Liabilities:2109-Accruals"): Decimal("-120.00")}
+
+
+def test_an_opening_position_with_no_bank_line_that_does_not_balance_is_refused(g):
+    lopsided = dict(ACCRUAL, lines=[ACCRUAL["lines"][0], dict(ACCRUAL["lines"][1], amount=100)])
+    with pytest.raises(g.Refused, match="not nil"):
+        g.generate(books(lopsided))
+
+
+def test_any_other_transaction_with_no_bank_line_is_still_refused(g):
+    """A bank line is what an imported or posted transaction is made of."""
+    with pytest.raises(g.Refused, match="lines shape"):
+        g.generate(books(dict(ACCRUAL, openingBalance=False)))
+    with pytest.raises(g.Refused, match="lines shape"):
+        g.generate(books({k: v for k, v in ACCRUAL.items() if k != "openingBalance"}))
+
+
+def test_an_opening_position_with_no_lines_at_all_is_refused(g):
+    with pytest.raises(g.Refused, match="lines shape"):
+        g.generate(books(dict(ACCRUAL, lines=[])))
 
 
 # ---- transfers ---------------------------------------------------------------

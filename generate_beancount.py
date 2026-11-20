@@ -10,7 +10,9 @@ figures and says whether they balance. **This script only reads the books.**
 Every transaction in the lines shape of stage D: its `lines` sum to nil, a
 category line carries `category`, and the money line carries `accountId` and no
 category. `category: ""` is the explicit uncategorised line and posts to
-`9995`, Paul's decisions 13 and 14 of 2026-11-19.
+`9995`, Paul's decisions 13 and 14 of 2026-11-19. **One exception to the money
+line**: a transaction carrying `openingBalance` may be category lines only, such
+as an accrued expense, provided they sum to nil. Paul's decision of 2026-11-20.
 
 ## Accounts
 
@@ -196,7 +198,14 @@ def generate(books, chart=None):
     for t in sorted(books.get("transactions") or [], key=lambda t: (t.get("date") or "", str(t.get("id")))):
         tid = t.get("id")
         lines = t.get("lines") or []
-        if not any(l and l.get("accountId") and not l.get("category") for l in lines):
+        # An opening position need not touch a bank: an accrued expense is a
+        # debit to the expense and a credit to accruals. Paul's decision of
+        # 2026-11-20. It still has to have lines, and the nil check below
+        # still applies. Any other transaction is made of a bank line.
+        opening_without_bank = bool(t.get("openingBalance")) and bool(lines) and all(
+            l and not l.get("accountId") for l in lines)
+        if not opening_without_bank and not any(
+                l and l.get("accountId") and not l.get("category") for l in lines):
             raise Refused(f"transaction {tid} on {t.get('date')} is not in the lines shape")
         if t.get("transferId"):
             # A leg is one empty-category line and a money line. The two legs'

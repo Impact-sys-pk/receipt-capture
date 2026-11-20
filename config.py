@@ -232,7 +232,11 @@ PIPELINE_STATUS_PATH = INTELLIBILLS_ROOT / "pipeline-status.json"
 # created here: `publish_master.py` in IntelliCharts\ writes it, so a missing
 # folder is a fault to report rather than one to paper over with a mkdir.
 # This is Intellibills' own copy. IntelliBooks\Charts\ holds the same content and
-# belongs to the other product; nothing here may read it. The flow is one way.
+# belongs to the other product; ~~nothing here may read it. The flow is one way.~~
+# **Qualified 2026-11-20 by F21**: nothing here reads it unless the firm has
+# turned `ledger_check` on, and then only the ledger check reads it, because
+# the job there is to check what IntelliBooks shows. Amendment 628. Everything
+# else in the pipeline reads this copy.
 CHARTS_DIR = INTELLIBILLS_ROOT / "Charts"
 # The chart every client falls back to while `chart_code` is absent from the
 # registry, and the one an unrecognised `chart_code` falls back to as well. Named
@@ -807,6 +811,32 @@ CLIENT_COPY_TRIGGERS = (CLIENT_COPY_ON_PUBLISH, CLIENT_COPY_AT_POST,
 # that lands. Amendment 340.
 CLASSIFIER_ENABLED_FIELD = "classifier_enabled"
 
+# F21, Ledger check. Item 69, amendments 627 and 628, Paul's decision of
+# 2026-11-20. **The firm granting Intellibills permission to read its books**,
+# which point 5 of section 0 of 2026-08-18_BOUNDARY_two_products.md otherwise
+# forbids. IntelliBooks Desktop writes it, in the IntelliBooks Settings card;
+# nothing here writes it. Absent is off, and off reads nothing under the
+# practice root's IntelliBooks folder.
+LEDGER_CHECK_FIELD = "ledger_check"
+
+# Where the generated ledgers go, C:\IntelliBooks\ledger on Paul's machine.
+# **Read from the environment, and only when the check is on.** A hardcoded
+# path would be a Path constant under neither root, which
+# tests/test_conftest_redirect.py exists to refuse, and a variable required
+# whatever the setting would stop every pipeline that never asked for a ledger.
+LEDGER_DIR_VARIABLE = "INTELLIBILLS_LEDGER_DIR"
+
+# IntelliBooks' own folders the check reads, under INTELLIBOOKS_ROOT. Strings
+# composed at call time, for DELIVERY_FOLDER_NAME's reason above:
+# tests/test_path_layout.py allows no Path constant inside IntelliBooks' folder
+# except its root, and a composed name inherits that root's redirect.
+LEDGER_BOOKS_FOLDER_NAME = "Books"
+LEDGER_CHARTS_FOLDER_NAME = "Charts"
+
+# The result IntelliBooks reads, one entry per client, in Intellibills' own
+# folder beside pipeline-status.json. Composed at call time for the same reason.
+LEDGER_CHECK_FILENAME = "ledger-check.json"
+
 # The one destination there is. The setting is an object keyed by destination
 # rather than a bare string, so a second consumer can be added later without
 # moving the first. Amendment 280 fixes the spelling of the key.
@@ -1043,6 +1073,54 @@ def _classifier_enabled(firms) -> bool:
     return value
 
 
+def _ledger_check(firms) -> bool:
+    r"""Whether the pipeline may read this firm's books and check the ledger. F21.
+
+    **`_classifier_enabled()`'s account, followed rather than reinvented**, as
+    the brief asks. Absent is off, so no firm is switched on by an upgrade and
+    the boundary rule holds by default. A value present and not a JSON boolean
+    refuses, because `"false"` is truthy in Python and reading it loosely would
+    read the books of a firm whose record says not to.
+    """
+    if not firms or len(firms) > 1:
+        return False
+    firm_id, firm = next(iter(firms.items()))
+    if LEDGER_CHECK_FIELD not in firm:
+        return False
+    value = firm.get(LEDGER_CHECK_FIELD)
+    if not isinstance(value, bool):
+        raise RuntimeError(
+            f"{LEDGER_CHECK_FIELD} on firm {firm_id} in {FIRMS_JSON} must be a "
+            f"JSON true or false, or absent. It read {value!r}, which is a "
+            f"{type(value).__name__}. Absent means off; a string like 'false' is "
+            f"truthy in Python, so reading it loosely would read the books of a "
+            f"firm whose record says not to. Set it on the Firm Settings page in "
+            f"IntelliBooks Desktop, which writes {FIRMS_JSON}."
+        )
+    return value
+
+
+def _ledger_dir(enabled: bool):
+    r"""The folder the ledgers are written to, or None when the check is off.
+
+    **Off reads no variable at all**, so a pipeline that never turned the check
+    on needs nothing new in `.env`. On, it is required and absolute, for
+    `_required_root()`'s reasons, and there is no default.
+    """
+    if not enabled:
+        return None
+    value = os.environ.get(LEDGER_DIR_VARIABLE, "").strip()
+    if not value or not pathlib.Path(value).is_absolute():
+        raise RuntimeError(
+            f"{LEDGER_CHECK_FIELD} is on for this firm, so {LEDGER_DIR_VARIABLE} "
+            f"is required and must be an absolute path. It read {value!r}. It is "
+            f"the folder the generated ledgers are written to, "
+            f"C:\\IntelliBooks\\ledger on Paul's decision of 2026-11-20. Set it "
+            f"in {BASE_DIR / '.env'}, or turn {LEDGER_CHECK_FIELD} off."
+        )
+    return pathlib.Path(value)
+
+
 CLIENTS, CLIENTS_BY_ID = load_clients()
 FIRMS = load_firms()
 CLIENTS_ROOT = _client_top_folder(FIRMS)
@@ -1084,6 +1162,12 @@ CLIENT_COPY_TRIGGER = _client_copy_trigger(FIRMS)
 # the construction site, so a bad value stops the pipeline at import instead of
 # being met one receipt at a time, which is CLIENT_COPY_TRIGGER's reason too.
 CLASSIFIER_ENABLED = _classifier_enabled(FIRMS)
+
+# F21, read here for the same reason. **Read at start, so turning it on or off
+# takes effect at the next pipeline start**: firms.json is not re-read on a
+# poll, unlike clients.json.
+LEDGER_CHECK = _ledger_check(FIRMS)
+LEDGER_DIR = _ledger_dir(LEDGER_CHECK)
 
 # Created at import, which means a casual `import config` makes these folders.
 # Only the new locations appear here: the old block created IntelliBooks\Backups\,

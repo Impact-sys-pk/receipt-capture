@@ -33,7 +33,7 @@ from worker.extraction_pipeline import process_extraction_result, raised_extract
 from worker.capital import note_for, referral_for
 from worker.intake.folder_reader import EMAIL_SOURCE, scan_inbox
 from worker.logging_setup import LOG_FORMAT, attach_log_handler, console_handler
-from worker import line_items, london_time, receipt_rules, supplier_mappings
+from worker import ledger_check, line_items, london_time, receipt_rules, supplier_mappings
 from worker.resolution.service import NOTE_APPLIED_OUTCOMES, apply_resolution_note
 from worker.attached import (
     AttachedMessageError,
@@ -270,6 +270,34 @@ def _write_pipeline_status(last_run: str, processed_today: int, review_count: in
         "practice_root": str(config.PRACTICE_ROOT),
     }
     config.PIPELINE_STATUS_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+#: What the ledger check has seen in this process. Item 69. One for the life of
+#: the process, so a client is checked again only when its books are saved.
+_LEDGER_STATE = ledger_check.State()
+
+
+def _check_ledgers():
+    r"""Generate and check each changed client's ledger, if the firm allows it.
+
+    F21, amendments 627 and 628. **Off returns before composing a single path
+    under the practice root's IntelliBooks folder**, which is point 5 of
+    section 0 of 2026-08-18_BOUNDARY_two_products.md. The caller guards it, so
+    nothing here can abandon a run or cost a receipt.
+
+    The charts are IntelliBooks' own, `IntelliBooks\Charts\`, and not
+    `config.CHARTS_DIR`: the job is to check what IntelliBooks shows, Paul's
+    decision of 2026-11-20.
+    """
+    if not config.LEDGER_CHECK:
+        return
+    ledger_check.run(
+        _LEDGER_STATE,
+        books_dir=config.INTELLIBOOKS_ROOT / config.LEDGER_BOOKS_FOLDER_NAME,
+        charts_dir=config.INTELLIBOOKS_ROOT / config.LEDGER_CHARTS_FOLDER_NAME,
+        ledger_dir=config.LEDGER_DIR,
+        result_path=config.INTELLIBILLS_ROOT / config.LEDGER_CHECK_FILENAME,
+    )
 
 
 def _client_folder_name(client_id: str) -> str | None:
@@ -2474,6 +2502,13 @@ def process_once():
         review_count = _count_review_items(repo)
         last_error = None if errors is None else str(errors)
         _write_pipeline_status(datetime.now(timezone.utc).isoformat(), processed_today, review_count, last_error)
+        # Item 69. After the status file and before run complete, with its own
+        # guard: the ledger is IntelliBooks' and a fault in checking it must not
+        # abandon this run.
+        try:
+            _check_ledgers()
+        except Exception as ledger_exc:
+            logger.error(f"ledger check failed: {ledger_exc}", exc_info=True)
         if repo is not None:
             try:
                 _create_daily_backup(repo)

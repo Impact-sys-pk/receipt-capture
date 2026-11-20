@@ -1,8 +1,18 @@
-"""The VAT rate table, read from the Intellibills bundle.
+"""The VAT treatment list, read from the Intellibills bundle.
+
+**Reads `vat_treatments.csv` from 2026-11-20**, amendment 619 and the brief of
+that day at 14:06. ~~`vat_rates.csv`~~ was a list of rates only; the treatment
+list has one row per permitted `vat_default` value plus the dated specials. A rate
+and no dates is a rate in force, a rate and both dates is a temporary relief, and
+**a blank rate is a treatment that carries no rate at all**: Exempt, Outside scope
+and Not set. A blank rate is a kept row whose `rate` is None, not a parse failure.
+There is no fallback to `vat_rates.csv`, because a fallback is the second copy this
+change removes.
 
 Item 163. The rates used to live in `config.VAT_RATES`, a dict of five keys typed
 into this repository by hand, with `config.VAT_RATES_IMPLIABLE` derived from it.
-`publish_master.py` in the IntelliCharts folder now publishes `vat_rates.csv`
+`publish_master.py` in the IntelliCharts folder now publishes ~~`vat_rates.csv`~~
+**`vat_treatments.csv`**
 beside the charts, so the same rates existed in two places and only one of them
 was maintained. That is the two-copies fault the one-bundle arrangement of amendment
 194 exists to prevent, so our copy is gone and this module reads theirs.
@@ -27,10 +37,13 @@ in `publish_master.py` blocks the publish unless the header is exactly
 number between 0 and 100, and a dated row carries both dates while an undated one
 carries neither. A file that reached the bundle has passed all of that, so
 re-implementing any of it here would be the same two-copies fault in a new place.
+(What `publish_master.py` checks of the treatment list is the consultant session's
+and is not re-read here; the sentence above describes the rate file it replaced.)
 A file that did not come from `publish_master.py` is not trusted either way: a row
-whose rate will not parse is skipped and logged, and a file with no `rate` column
-at all loses every row that way and yields no rate, which is the safe direction
-above.
+whose rate is present and will not parse is skipped and logged, and a file with no
+`rate` column at all is logged once and yields no rate, which is the safe direction
+above. ~~loses every row that way~~: a blank rate is now a kept row, so a missing
+column is caught by name.
 
 The flow is one way. IntelliCharts publishes in; nothing here ever writes into the
 bundle.
@@ -38,25 +51,29 @@ bundle.
 
 import csv
 import logging
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import config
 
 logger = logging.getLogger(__name__)
 
 # Published by publish_master.py into the same bundle as the charts.
-VAT_RATES_FILENAME = "vat_rates.csv"
+# ~~VAT_RATES_FILENAME = "vat_rates.csv"~~, until 2026-11-20.
+VAT_TREATMENTS_FILENAME = "vat_treatments.csv"
 
 
 class VatRate(NamedTuple):
     """One published row. `rate` is a fraction; the file writes per cent.
+
+    `rate` is None for a treatment that carries no rate, which the file writes as
+    a blank: Exempt, Outside scope and Not set. Nought is a rate; blank is not.
 
     `start` and `end` are the strings as published, both empty for a rate in
     force and both `YYYY-MM-DD` for a temporary sector relief.
     """
 
     name: str
-    rate: float
+    rate: Optional[float]
     start: str
     end: str
 
@@ -75,28 +92,38 @@ def _parse_rates(path) -> list[VatRate]:
     """Every row of the published table. Reads by column name.
 
     The `rate` column is a plain number of per cent, so 20 rather than `20%` or
-    `0.2`, and it is divided by 100 here. A row whose rate will not parse is
-    skipped with an ERROR naming it and the rest of the file is still used: one
-    bad row must not cost the rates that are fine.
+    `0.2`, and it is divided by 100 here. A blank rate is a treatment carrying no
+    rate and is kept with `rate` None, unlogged. A rate that is present and will
+    not parse is skipped with an ERROR naming it and the rest of the file is still
+    used: one bad row must not cost the rates that are fine.
     """
     rates: list[VatRate] = []
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
+        if "rate" not in (reader.fieldnames or []):
+            logger.error(
+                f"{path} has no `rate` column, so no rate can be read from it. "
+                f"Its header is {reader.fieldnames!r}."
+            )
+            return []
         for row in reader:
             name = (row.get("name") or "").strip()
             raw = (row.get("rate") or "").strip()
-            try:
-                percent = float(raw)
-            except ValueError:
-                logger.error(
-                    f"{path} row {name!r} has a rate of {raw!r}, which is not a "
-                    "number of per cent, so the row is ignored. publish_master.py "
-                    "writes 20, not 20% and not 0.2."
-                )
-                continue
+            if not raw:
+                fraction = None
+            else:
+                try:
+                    fraction = float(raw) / 100
+                except ValueError:
+                    logger.error(
+                        f"{path} row {name!r} has a rate of {raw!r}, which is not a "
+                        "number of per cent, so the row is ignored. publish_master.py "
+                        "writes 20, not 20% and not 0.2."
+                    )
+                    continue
             rates.append(VatRate(
                 name=name,
-                rate=percent / 100,
+                rate=fraction,
                 start=(row.get("start") or "").strip(),
                 end=(row.get("end") or "").strip(),
             ))
@@ -104,19 +131,19 @@ def _parse_rates(path) -> list[VatRate]:
 
 
 def load_rates() -> list[VatRate]:
-    """The published rate table. Empty list if it cannot be read.
+    """The published treatment list. Empty list if it cannot be read.
 
     Empty rather than an exception: this runs on the extraction path, and a
     bundle that has not been published must cost a receipt its implied-rate
     check, not stop the receipt being processed. It is logged at ERROR so it is
     not silent. See the module docstring for what the empty case costs.
     """
-    path = config.CHARTS_DIR / VAT_RATES_FILENAME
+    path = config.CHARTS_DIR / VAT_TREATMENTS_FILENAME
     try:
         mtime = path.stat().st_mtime_ns
     except OSError as exc:
         logger.error(
-            f"cannot read the VAT rate table at {path}: {exc}. IntelliCharts "
+            f"cannot read the VAT treatment list at {path}: {exc}. IntelliCharts "
             "publishes it and nothing here creates it, so no rate can be implied "
             "from a VAT figure and those receipts go to Review instead."
         )
@@ -127,7 +154,7 @@ def load_rates() -> list[VatRate]:
         return cached[1]
     rates = _parse_rates(path)
     _CACHE[key] = (mtime, rates)
-    logger.info(f"VAT rate table read: {VAT_RATES_FILENAME}, {len(rates)} rate(s)")
+    logger.info(f"VAT treatment list read: {VAT_TREATMENTS_FILENAME}, {len(rates)} row(s)")
     return rates
 
 
@@ -152,5 +179,9 @@ def impliable_rates() -> tuple[float, ...]:
     figure. For the table published on 2026-09-05 this returns (0.05, 0.2), from
     `Standard` and `Reduced`, which is what config.VAT_RATES_IMPLIABLE returned
     before it was deleted.
+
+    A treatment carrying no rate, `rate` None, implies nothing. For the treatment
+    list published on 2026-11-20 this still returns (0.05, 0.2).
     """
-    return tuple(sorted({r.rate for r in load_rates() if r.rate > 0 and not r.is_dated}))
+    return tuple(sorted({r.rate for r in load_rates()
+                         if r.rate is not None and r.rate > 0 and not r.is_dated}))

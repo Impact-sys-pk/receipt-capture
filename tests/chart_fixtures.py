@@ -118,7 +118,7 @@ class TempChartBundle:
                 "\n".join(["code,fallback_code", *lines]) + "\n", encoding="utf-8"
             )
         if self._vat_rate_rows:
-            (self.path / vat_rates.VAT_RATES_FILENAME).write_text(
+            (self.path / vat_rates.VAT_TREATMENTS_FILENAME).write_text(
                 "\n".join([VAT_RATE_HEADER, *self._vat_rate_rows]) + "\n",
                 encoding="utf-8",
             )

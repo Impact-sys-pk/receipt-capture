@@ -41,6 +41,12 @@ is refused.
 of a bank as a negative line; Beancount carries an expense as a positive
 posting. The lines already sum to nil, so negating all of them keeps that true.
 
+**Fava is told which way up to show them.** Every file carries
+`custom "fava-option" "invert-income-liabilities-equity" "true"`, so Fava shows
+income, liabilities, equity and net profit as an accountant reads them. It
+changes no posting. Dated with the opens, or `1970-01-01` for a client with no
+transactions. 2026-11-21.
+
 ## What rides on each entry
 
 An `open` for every account a posting uses, dated the day before the earliest
@@ -90,6 +96,18 @@ UNCATEGORISED_CODE = "9995"
 # IntelliBooks-Desktop-v3.html.
 CAPITAL_INTRODUCED = {str(n) for n in range(3200, 3210)}
 CENT = Decimal("0.01")
+
+# Fava shows income, and so net profit, with Beancount's sign unless the ledger
+# says otherwise: a loss of 97.48 was shown to Paul as Net Profit 97.48 on
+# 2026-11-21. PROMPT_claude_code_2026-11-21_the_ledger_tells_fava_the_signs.md.
+# The value is a string, because Fava 1.31's parse_option_custom_entry()
+# refuses any other type and reads a boolean option as value.lower() == "true".
+FAVA_INVERT_OPTION = 'custom "fava-option" "invert-income-liabilities-equity" "true"'
+# Fava reads every fava-option whatever its date, but lists a year in its menu
+# for every entry, custom ones included, so the option is dated with the opens
+# and adds no year. A client with no transactions has no opens; its option takes
+# this fixed date so the file stays a function of the books alone.
+EMPTY_LEDGER_OPTION_DATE = "1970-01-01"
 
 
 class Refused(Exception):
@@ -257,9 +275,12 @@ def generate(books, chart=None):
            f"option \"operating_currency\" {quote(currency)}", ""]
     if from_chart:
         out.insert(2, "; Read from the published chart, not the books: " + ", ".join(sorted(from_chart)))
+    if not entries:
+        out.append(f"{EMPTY_LEDGER_OPTION_DATE} {FAVA_INVERT_OPTION}")
     if entries:
         first = min(t["date"] for t in books["transactions"])
         opened = (date.fromisoformat(first) - timedelta(days=1)).isoformat()
+        out.append(f"{opened} {FAVA_INVERT_OPTION}")
         for name in sorted(used):
             out.append("\n".join([f"{opened} open {name} {currency}"] + used[name][1]))
         out.append("")

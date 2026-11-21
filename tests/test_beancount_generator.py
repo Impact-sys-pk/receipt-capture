@@ -357,6 +357,43 @@ def test_an_empty_client_is_a_valid_file(g):
     assert post == {}
 
 
+# ---- Fava's signs ----------------------------------------------------------
+# PROMPT_claude_code_2026-11-21_the_ledger_tells_fava_the_signs.md. Fava 1.31
+# shows income, and so net profit, with Beancount's sign unless the ledger
+# carries this option: a loss of 97.48 was shown to Paul as Net Profit 97.48.
+
+def fava_options(entries):
+    return [e for e in entries if isinstance(e, bdata.Custom) and e.type == "fava-option"]
+
+
+def test_the_ledger_tells_fava_to_show_income_liabilities_and_equity_inverted(g):
+    entries, _ = postings_of(g.generate(books(SHELL, SALE)))
+    opts = fava_options(entries)
+    assert len(opts) == 1, opts
+    # Fava's parse_option_custom_entry() refuses a value that is not a string,
+    # and reads a boolean option as value.lower() == "true".
+    values = [v.value for v in opts[0].values]
+    assert values == ["invert-income-liabilities-equity", "true"], values
+    assert all(isinstance(v, str) for v in values)
+
+
+def test_the_option_is_dated_with_the_opens_so_it_adds_no_year(g):
+    """Fava lists a year for every entry, custom ones included, so a directive
+    dated outside the ledger's own years puts a year in Fava's menu."""
+    entries, _ = postings_of(g.generate(books(SHELL, UNCAT)))
+    opens = {e.date for e in entries if isinstance(e, bdata.Open)}
+    assert {o.date for o in fava_options(entries)} == opens
+    years = {e.date.year for e in entries if not isinstance(e, bdata.Custom)}
+    assert {e.date.year for e in entries} == years
+
+
+def test_an_empty_client_carries_the_option_and_still_loads(g):
+    entries, post = postings_of(g.generate(books()))
+    assert post == {}
+    opts = fava_options(entries)
+    assert [str(o.date) for o in opts] == [g.EMPTY_LEDGER_OPTION_DATE]
+
+
 # ---- refusals --------------------------------------------------------------
 
 def test_refusals(g):

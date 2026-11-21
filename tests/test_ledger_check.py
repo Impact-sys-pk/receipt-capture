@@ -389,6 +389,28 @@ class WhatItWritesTest(TempFolders):
         self.assertFalse(self.f.ledger_dir.exists())
 
 
+class TheFavaOptionPassesTheCheckTest(TempFolders):
+    """The Fava option must not turn any client `refused`: check_one() loads
+    every ledger through Beancount's own loader. With income and without."""
+
+    def _expenses_only(self):
+        b = books("Client_002")
+        b["transactions"][0]["lines"] = [{"category": "9995", "amount": -97.48},
+                                         {"accountId": "a1", "amount": 97.48}]
+        path = self.f.books_dir / "Client_002-books.json"
+        path.write_text(json.dumps(b), encoding="utf-8")
+        return path
+
+    def test_with_income_and_without_both_pass_and_carry_the_option(self):
+        cases = {"with income": self.f.save("Client_001"), "without income": self._expenses_only()}
+        for label, path in cases.items():
+            with self.subTest(label):
+                r = ledger_check.check_one(path, self.f.charts_dir, self.f.ledger_dir)
+                self.assertEqual((r["outcome"], r["reason"]), ("passed", None))
+                text = Path(r["ledger_file"]).read_text(encoding="utf-8")
+                self.assertIn('custom "fava-option" "invert-income-liabilities-equity" "true"', text)
+
+
 # ---------------------------------------------------------------------------
 # 5. The log: a refusal, and nothing else.
 # ---------------------------------------------------------------------------

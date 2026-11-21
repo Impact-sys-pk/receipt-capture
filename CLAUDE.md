@@ -672,7 +672,7 @@ If net + VAT present: gross ≈ net + VAT (tolerance ±£0.01)
 
 **Rewritten 2026-11-20 from `worker\validation\rules.py` itself**, because the wording below it
 was wrong before amendment 629 and more wrong after it. Claude Code raised it as flag 1 of
-`2026-11-20_REPORT_claude_code_the_gross_case.md` and drafted a replacement; this is that draft
+`archive\2026-11-20_REPORT_claude_code_the_gross_case.md` and drafted a replacement; this is that draft
 checked against the code. ~~`If net + VAT present: gross ≈ net + VAT (tolerance ±£0.02)`~~ **The
 tolerance is one penny and has been since 2026-09-04**, `_VAT_TOLERANCE = 0.01`. That half was
 stale too and nobody had noticed.

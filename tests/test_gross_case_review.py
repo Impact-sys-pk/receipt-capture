@@ -2,7 +2,7 @@
 
 Brief `PROMPT_claude_code_2026-11-20_the_gross_case_goes_to_review.md`, Paul's
 decision of 2026-11-20 at 21:08 GMT, option (b) of flag 1 of
-`2026-11-20_REPORT_claude_code_the_config_comment_and_the_note.md`.
+`archive\\2026-11-20_REPORT_claude_code_the_config_comment_and_the_note.md`.
 
 `establish_gross_from_vat()` in `worker\\extraction\\postprocess.py` changes
 nothing where a figure and a VAT figure do not verify as a gross and its VAT, and

@@ -9,10 +9,8 @@
 # here to keep the documented command working in a fresh checkout.
 pytest>=8.0.0
 
-# generate_beancount.py's tests load each generated file through Beancount's own
-# loader, and bean-check is how the generated files are checked. Pinned, with
-# the three packages it brought in at the versions installed on 2026-11-19.
-beancount==3.2.3
-click==8.5.1
-python-dateutil==4.0.0
-regex==2026.11.19
+# Beancount and its three pinned packages were here until 2026-11-21. They are
+# in requirements.txt now, because worker\ledger_check.py imports Beancount's
+# loader at run time and not only in the tests. generate_beancount.py's tests
+# still load each generated file through that loader, and bean-check is still
+# how a generated file is checked by hand; both get it from requirements.txt.

@@ -2,3 +2,18 @@ openai>=1.30.0
 pymupdf>=1.24.0
 python-dotenv==1.0.1
 tzdata>=2024.1
+
+# BEANCOUNT IS A RUNTIME DEPENDENCY, NOT ONLY A TEST ONE. Moved here from
+# requirements-dev.txt on 2026-11-21 on Paul's instruction. worker\ledger_check.py
+# imports Beancount's own loader whenever the firm setting ledger_check is on,
+# F21, so a machine installed from requirements.txt alone would write the ledger
+# file and report every check "skipped" with nothing on screen saying why.
+# The code still tolerates its absence, by design: that is the skipped outcome,
+# not a crash. Installing it here makes the feature work on a fresh machine
+# instead of silently doing half its job.
+# click, python-dateutil and regex are Beancount's own and move with it, pinned
+# at the versions installed on 2026-11-19.
+beancount==3.2.3
+click==8.5.1
+python-dateutil==4.0.0
+regex==2026.11.19

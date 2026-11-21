@@ -1,7 +1,7 @@
 r"""Write a Beancount file from an IntelliBooks books file. Stage E, 2026-11-19.
 
-`PROMPT_claude_code_2026-11-19_beancount_generator.md`, from Paul's decisions in
-`2026-11-19_NOTE_ledger_decisions.md`. IntelliBooks is the store of record.
+`archive\PROMPT_claude_code_2026-11-19_beancount_generator.md`, from Paul's decisions in
+`archive\2026-11-19_NOTE_ledger_decisions.md`. IntelliBooks is the store of record.
 Beancount is a second engine, written by somebody else, that reads the same
 figures and says whether they balance. **This script only reads the books.**
 

@@ -1,7 +1,7 @@
 """The Beancount generator. Stage E, 2026-11-19.
 
-`PROMPT_claude_code_2026-11-19_beancount_generator.md`, from Paul's decisions in
-`2026-11-19_NOTE_ledger_decisions.md`. Beancount is a second engine reading the
+`archive/PROMPT_claude_code_2026-11-19_beancount_generator.md`, from Paul's decisions in
+`archive/2026-11-19_NOTE_ledger_decisions.md`. Beancount is a second engine reading the
 same figures as IntelliBooks. It never writes to the books.
 
 **The risk is the signs.** The books carry money out of a bank as a negative

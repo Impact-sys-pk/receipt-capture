@@ -1,7 +1,7 @@
 """The books files move to the lines shape. Stage D, 2026-11-19.
 
-`PROMPT_claude_code_2026-11-19_migrate_books_to_lines.md`, from Paul's decisions
-recorded in `2026-11-19_NOTE_ledger_decisions.md`. The money side of a
+`archive/PROMPT_claude_code_2026-11-19_migrate_books_to_lines.md`, from Paul's decisions
+recorded in `archive/2026-11-19_NOTE_ledger_decisions.md`. The money side of a
 transaction leaves the header and becomes a line carrying `accountId` and no
 `category`, and the lines of every transaction then sum to nil.
 

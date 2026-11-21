@@ -1,7 +1,7 @@
 r"""Move the money side of every transaction into `lines`. Stage D, 2026-11-19.
 
-`PROMPT_claude_code_2026-11-19_migrate_books_to_lines.md`, from Paul's decisions
-in `2026-11-19_NOTE_ledger_decisions.md`. IntelliBooks becomes a double entry
+`archive\PROMPT_claude_code_2026-11-19_migrate_books_to_lines.md`, from Paul's decisions
+in `archive\2026-11-19_NOTE_ledger_decisions.md`. IntelliBooks becomes a double entry
 ledger: every transaction's lines sum to nil, and the bank side is one of them.
 
 ## What it does, one transaction at a time

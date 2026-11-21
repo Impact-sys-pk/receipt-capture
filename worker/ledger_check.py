@@ -46,8 +46,19 @@ nobody reads, which `CLAUDE.md` records as how a check stops being a check.
 
 ## Beancount is optional
 
-It is pinned in `requirements-dev.txt` and not in `requirements.txt`, so it is
-imported inside the check and never at module level.
+~~It is pinned in `requirements-dev.txt` and not in `requirements.txt`, so it is
+imported inside the check and never at module level.~~ **Corrected 2026-11-21:
+it has been in `requirements.txt` since commit `d5b255b`, amendment 632.** It is
+still imported inside the check and never at module level, because a machine
+without it must still start the pipeline: the ledger is written and the check
+is reported `skipped`.
+
+## Two routes, one check
+
+`check_one()` and `books_files()` are public because `check_ledger.py`, the
+on-demand route `Ledger.bat` runs, calls them too. Item 70, 2026-11-21. **The
+guard against a ledger folder beside the books lives in `check_one()` and
+nowhere else**, so neither route can carry a copy of it that drifts.
 """
 
 from __future__ import annotations
@@ -101,8 +112,23 @@ def _beancount_reason(errors) -> str:
         f"; and {more} more" if more > 0 else "")
 
 
-def _check_one(books_file: Path, charts_dir: Path, ledger_dir: Path, now) -> dict:
-    """Generate and check one client. Returns its result; never raises."""
+def books_files(books_dir: Path) -> dict[str, Path]:
+    """Every live books file in `books_dir`, keyed by the client id in its name.
+
+    The one enumeration both routes use. Backups beside the books end
+    `.bak-...` or `.superseded-...` and do not match. A folder that does not
+    exist gives an empty answer rather than raising.
+    """
+    return {p.name[: -len(BOOKS_SUFFIX)]: p
+            for p in sorted(Path(books_dir).glob("*" + BOOKS_SUFFIX))}
+
+
+def check_one(books_file: Path, charts_dir: Path, ledger_dir: Path, now=_utc_now) -> dict:
+    """Generate and check one client. Returns its result; never raises.
+
+    Called by `run()` here and by `check_ledger.py`. Was `_check_one()` until
+    the second caller arrived, 2026-11-21.
+    """
     client_id = books_file.name[: -len(BOOKS_SUFFIX)]
     result = {"client_id": client_id, "outcome": REFUSED, "reason": None,
               "checked_at": None, "ledger_generated_at": None,
@@ -138,7 +164,7 @@ def _check_one(books_file: Path, charts_dir: Path, ledger_dir: Path, now) -> dic
         except ImportError:
             result["outcome"] = SKIPPED
             result["reason"] = ("Beancount is not installed, so the ledger was written "
-                                "and not checked. It is in requirements-dev.txt.")
+                                "and not checked. It is in requirements.txt.")
         else:
             _, errors, _ = loader.load_file(str(target))
             if errors:
@@ -170,9 +196,7 @@ def run(state: State, *, books_dir: Path, charts_dir: Path, ledger_dir: Path,
     """
     first = state.seen is None
     seen = {} if first else state.seen
-    present = {}
-    for books_file in sorted(Path(books_dir).glob("*" + BOOKS_SUFFIX)):
-        present[books_file.name[: -len(BOOKS_SUFFIX)]] = books_file
+    present = books_files(books_dir)
 
     checked = []
     for key, books_file in present.items():
@@ -185,7 +209,7 @@ def run(state: State, *, books_dir: Path, charts_dir: Path, ledger_dir: Path,
             saved_at = ("unreadable", books_file.stat().st_mtime_ns)
         if not first and key in seen and seen[key] == saved_at:
             continue
-        result = _check_one(books_file, Path(charts_dir), Path(ledger_dir), now)
+        result = check_one(books_file, Path(charts_dir), Path(ledger_dir), now)
         seen[key] = saved_at
         state.results[key] = result
         checked.append(key)

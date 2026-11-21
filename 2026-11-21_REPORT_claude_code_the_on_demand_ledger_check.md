@@ -7,8 +7,9 @@ Brief: `PROMPT_claude_code_2026-11-21_the_on_demand_ledger_check.md`. Part of it
 `2026-11-14_LIST_outstanding_items.md`, amendments 627, 628 and 631 of
 `2026-07-25_CONSOLE_DESIGN.md`.
 
-**Not committed and not pushed.** The brief does not say `AUTOMATIC task`, so under `CLAUDE.md`
-the commit waits for Paul. A proposed commit is in section 7. Nothing in
+~~**Not committed and not pushed.** The brief does not say `AUTOMATIC task`, so under `CLAUDE.md`
+the commit waits for Paul. A proposed commit is in section 7.~~ **Committed as `5fb02cd` on
+`feat/console-phase0` on Paul's approval, 2026-11-21 at 09:54 GMT. Not pushed.** Nothing in
 `2026-07-25_BUILD_STATUS.md` was touched.
 
 ---
@@ -198,6 +199,7 @@ new guard both see a change to the shared code.
 |---|---|
 | Before any change | 2087 passed, 2 skipped, 1694 subtests. See section 5, mistake 1. |
 | After, working tree | **2107 passed, 2 skipped, 1702 subtests.** The 20 and the 8 are exactly the new file's. |
+| After commit `5fb02cd` | **2107 passed, 2 skipped, 1703 subtests**, as predicted below. |
 
 **After a commit, expect 1703 subtests.** Five tests sweep the git-tracked set and cannot see an
 untracked file. I ran those five against a **copy** of `.git\index` in my scratchpad with the two

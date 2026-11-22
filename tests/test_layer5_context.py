@@ -358,7 +358,10 @@ class EveryCallSitePassesTheAmountTest(unittest.TestCase):
                 ))
         return sorted(found)
 
-    def test_there_are_three_of_them_and_the_files_are_named(self):
+    def test_there_are_four_of_them_and_the_files_are_named(self):
+        # ~~test_there_are_three_of_them_and_the_files_are_named~~. Renamed
+        # 2026-11-22: item 79's recategorise note runs the engine in the
+        # resolution service again. Not a correction route, so 10bs.11 stands.
         # ~~test_there_are_five_of_them_and_the_files_are_named~~. Renamed
         # 2026-11-13, report 5.5: sub-step 10bs.11 removed the two calls in the
         # resolution service.
@@ -378,12 +381,15 @@ class EveryCallSitePassesTheAmountTest(unittest.TestCase):
                 # ~~"worker/resolution/service.py": 2~~. Sub-step 10bs.11,
                 # 2026-11-13, Paul's decision: a correction no longer runs the
                 # engine, so both calls in the resolution service are gone.
+                # Item 79, 2026-11-22: one back, in `_apply_recategorise_note()`,
+                # which is not a correction.
+                "worker/resolution/service.py": 1,
             },
             "the set moved; here it is in full: "
             + "; ".join(f"{f}:{line}" for f, line, _ in sites),
         )
-        # ~~5~~ Three since sub-step 10bs.11.
-        self.assertEqual(len(sites), 3)
+        # ~~5~~ ~~Three since sub-step 10bs.11.~~ Four since item 79.
+        self.assertEqual(len(sites), 4)
 
     def test_every_one_of_them_passes_the_gross_amount(self):
         missing = [f"{f}:{line}" for f, line, kws in self._call_sites()

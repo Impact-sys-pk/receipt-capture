@@ -765,9 +765,11 @@ class BlankAndSetTest(unittest.TestCase):
         for path in source_guards.REPO_ROOT.glob("worker/**/*.py"):
             found.extend(self._sites(path))
         listing = "\n".join(f"  {where}: {text}" for where, text in found)
+        # ~~2~~ Three from 2026-11-22: item 79's recategorise republish in
+        # `worker/resolution/service.py`, which passes the categorisation.
         self.assertEqual(
-            len(found), 2,
-            f"extra_for() has {len(found)} call sites and two are expected. "
+            len(found), 3,
+            f"extra_for() has {len(found)} call sites and three are expected. "
             f"A new one that does not pass a categorisation publishes an item "
             f"that can never hold.\n{listing}")
         for where, text in found:

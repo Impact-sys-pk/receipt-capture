@@ -399,8 +399,12 @@ class TheNoteShapeTest(unittest.TestCase):
 
     def test_corrected_is_a_fourth_action(self):
         self.assertEqual(CORRECTED_ACTION, "corrected")
+        # Item 79, 2026-11-22: a fifth word, `recategorise`. It changes no
+        # figure and moves no file, so it is not a correction and does not
+        # change what this step means.
         self.assertEqual(NOTE_ACTIONS,
-                         ("filed", "discarded", "attached", "corrected"))
+                         ("filed", "discarded", "attached", "corrected",
+                          "recategorise"))
 
     def test_it_is_an_applied_outcome_so_the_note_reaches_processed(self):
         """`app.py` decides `processed\\` against this one definition rather
@@ -412,6 +416,8 @@ class TheNoteShapeTest(unittest.TestCase):
         # outcomes and are NOT receipt actions: NOTE_ACTIONS above is unchanged.
         self.assertEqual(NOTE_APPLIED_OUTCOMES,
                          ("filed", "discarded", "attached", "corrected",
+                          # Item 79, 2026-11-22: a receipt action, and applied.
+                          "recategorise",
                           "rule_saved", "rule_deleted",
                           # Flag F2 of step 10bu, 2026-11-14: not receipt actions.
                           "mapping_code_changed", "mapping_deleted"))

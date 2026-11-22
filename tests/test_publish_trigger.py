@@ -443,8 +443,13 @@ class NothingElsePublishesTest(unittest.TestCase):
                 if isinstance(node, ast.Call)
                 and ast.unparse(node.func).split(".")[-1] == name]
 
-    def test_publish_receipt_is_called_from_the_two_places_that_may(self):
-        """~~exactly once~~. Two, since stage 4, and the second is named.
+    def test_publish_receipt_is_called_from_the_three_places_that_may(self):
+        """~~exactly once~~. ~~Two, since stage 4~~. Three, since item 79.
+
+        **The third, 2026-11-22**, is `_apply_recategorise_note()`: a receipt
+        that gains a category from a rule taught after it arrived is published
+        again so IntelliBooks can take the category in. Paul's decision of
+        2026-11-22, option 1. It writes no client folder copy.
 
         The shared pipeline is still the one trigger every arrival route goes
         through. The recovery sweep in `app.py` is the second, and it is not a
@@ -463,7 +468,8 @@ class NothingElsePublishesTest(unittest.TestCase):
         self.assertEqual(
             sorted(sites),
             ["app.py::_publish_unpublished_receipts",
-             "worker/extraction_pipeline.py::process_extraction_result"],
+             "worker/extraction_pipeline.py::process_extraction_result",
+             "worker/resolution/service.py::_apply_recategorise_note"],
             f"publish_receipt() is called from {sorted(sites)}")
 
     def test_the_item_writer_is_reached_only_through_publish_receipt(self):

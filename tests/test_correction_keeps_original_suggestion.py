@@ -321,14 +321,32 @@ class TheTwoRoutesReportConfidenceAlikeTest(_Base):
 class NoCategoriseCallRemainsTest(unittest.TestCase):
     """Set guard: no correction route calls categorise(). Read from the syntax tree."""
 
-    def test_service_py_calls_categorise_nowhere(self):
+    def test_service_py_calls_categorise_only_to_recategorise(self):
+        """~~test_service_py_calls_categorise_nowhere~~. Renamed 2026-11-22.
+
+        **Item 79 puts one call back, and it is not a correction route.** A
+        `recategorise` note asks for exactly what 10bs.11 took away from a
+        correction: run the engine on a receipt with no category. So the guard
+        now names the one function allowed to call it, and every correction
+        route is still held to none. The enclosing function is computed from
+        the tree rather than read off a line number.
+        """
         import ast
         from pathlib import Path
         source = Path(__file__).resolve().parent.parent / "worker" / "resolution" / "service.py"
-        calls = [n.lineno for n in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
-                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                 and n.func.attr == "categorise"]
-        self.assertEqual(calls, [])
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        functions = [n for n in ast.walk(tree)
+                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+        def enclosing(node):
+            holders = [f for f in functions
+                       if f.lineno <= node.lineno <= (f.end_lineno or f.lineno)]
+            return max(holders, key=lambda f: f.lineno).name if holders else None
+
+        calls = sorted(enclosing(n) for n in ast.walk(tree)
+                       if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                       and n.func.attr == "categorise")
+        self.assertEqual(calls, ["_apply_recategorise_note"])
 
 
 if __name__ == "__main__":

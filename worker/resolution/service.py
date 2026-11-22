@@ -36,8 +36,10 @@ from worker.client_copy import (
 )
 from worker.categorisation.fallback import EVENT_ACTION as CHART_FALLBACK_ACTION
 from worker.categorisation.fallback import resolve_against_chart
+from worker.capital import referral_for
 from worker.extraction.base import ExtractionResult
 from worker.line_items import from_json as line_items_from_json
+from worker.publish import extra_for, publish_receipt
 from worker.filing import (
     determine_tax_year,
     make_enriched_sidecar,
@@ -87,7 +89,16 @@ ATTACHED_ACTION = "attached"
 #: and is the right failure when the two halves are meant to land together.
 CORRECTED_ACTION = "corrected"
 
-NOTE_ACTIONS = ("filed", "discarded", ATTACHED_ACTION, CORRECTED_ACTION)
+#: Item 79, Paul's decision of 2026-11-22, option 1. "Send this uncategorised
+#: receipt back through the pipeline's layers." IntelliBooks Desktop's
+#: **Categorise from Rules** button writes one per receipt, so a rule or a
+#: mapping taught after a receipt arrived can reach it. **The pipeline does the
+#: work and Desktop does not copy the layers.** Same shape as `attached`: no
+#: `values`, no `filed_path`. `_apply_recategorise_note()` carries the rest.
+RECATEGORISE_ACTION = "recategorise"
+
+NOTE_ACTIONS = ("filed", "discarded", ATTACHED_ACTION, CORRECTED_ACTION,
+                RECATEGORISE_ACTION)
 
 #: The outcomes that mean a note was applied and the caller may move it to
 #: `processed\`. Anything else goes to `failed\`.
@@ -106,6 +117,7 @@ NOTE_ACTIONS = ("filed", "discarded", ATTACHED_ACTION, CORRECTED_ACTION)
 #: are here because `app.py` moves a note to `processed\` on this set alone.
 #: **Flag F2 of step 10bu adds the two mapping words**, on the same terms.
 NOTE_APPLIED_OUTCOMES = ("filed", "discarded", ATTACHED_ACTION, CORRECTED_ACTION,
+                         RECATEGORISE_ACTION,
                          config.RULE_SAVED_ACTION, config.RULE_DELETED_ACTION,
                          config.MAPPING_CODE_CHANGED_ACTION,
                          config.MAPPING_DELETED_ACTION)
@@ -516,7 +528,11 @@ def parse_resolution_note(raw: Any) -> ResolutionNote:
         )
         note.delete_client_copy = False
 
-    if action in ("discarded", ATTACHED_ACTION):
+    if action in ("discarded", ATTACHED_ACTION, RECATEGORISE_ACTION):
+        # Item 79: a `recategorise` note is this shape too. It names the
+        # receipt and nothing else, because the pipeline reads the supplier and
+        # the extraction off its own rows.
+        #
         # 12.2: values and filed_path are absent for a discard. Present-and-ignored
         # rather than rejected: refusing a legitimate discard over a harmless extra
         # key would be the wrong sector, and the warning is enough to spot drift.
@@ -2915,6 +2931,198 @@ def _apply_corrected_note(repo, categorisation_engine, receipt: Dict[str, Any],
     return outcome
 
 
+def _recategorise_recorded(repo, receipt_id, note, outcome_word, message,
+                           extraction_id=None, detail=None,
+                           category=None) -> ResolutionOutcome:
+    """The audit row and the outcome for one `recategorise` note.
+
+    **Every path writes the row**, including the four that change nothing,
+    because `_note_already_applied()` finds a note by its `resolved_at` in that
+    row's blob. A path that wrote none would be applied again on every poll.
+
+    `outcome_word` goes on the row and says what happened. The returned
+    outcome is always `RECATEGORISE_ACTION`, which is in
+    `NOTE_APPLIED_OUTCOMES`, so `app.py` moves the note to `processed\\` on
+    every one of these: none of them is a fault a second attempt could cure.
+    """
+    _record_event(repo, receipt_id, DESKTOP_ACTOR, DESKTOP_SOURCE,
+                  RECATEGORISE_ACTION, outcome_word,
+                  extraction_id=extraction_id,
+                  note_resolved_at=note.resolved_at,
+                  detail=dict(detail or {}, **{RECATEGORISE_ACTION: outcome_word}))
+    return ResolutionOutcome(
+        outcome=RECATEGORISE_ACTION, receipt_id=receipt_id,
+        extraction_id=extraction_id,
+        category_code=category.suggested_code if category else None,
+        category_name=category.suggested_name if category else None,
+        category_confidence=category.confidence if category else None,
+        message=message,
+    )
+
+
+def _apply_recategorise_note(repo, categorisation_engine, receipt: Dict[str, Any],
+                             note: ResolutionNote) -> ResolutionOutcome:
+    """Item 79. Run an uncategorised receipt through the engine again.
+
+    **Paul's decision of 2026-11-22, option 1.** A rule or a mapping taught after
+    a receipt arrived never reached it, because the pipeline categorises once,
+    when it reads the receipt. IntelliBooks Desktop sends this note for a
+    receipt that in its own record has no category, is not approved and is not
+    attached to a transaction, and Desktop is the authority on that. The wait
+    of up to one poll is accepted.
+
+    ## Five outcomes, each on the audit row
+
+    - **`not_eligible`**: the receipt is not `ok`. **The pipeline categorises
+      only `ok` receipts**, `process_extraction_result()` and the recovery sweep
+      alike, so categorising a review item here would be new behaviour nobody
+      asked for. Recorded and left.
+    - **`already_categorised`**: the pipeline already holds a code for it, as a
+      suggestion or a correction. **Never overwritten**, per the brief: the two
+      records disagree, which is to be reported rather than repaired here, so
+      it is logged at WARNING with the held code on the row.
+    - **`referred`**: the engine's answer looks capital at or above the
+      threshold. Item 55, Paul's decisions of 2026-11-16: a referral's expense
+      account is not checked, saved or published, and turning the receipt into
+      a review item would change its status, which this note does not do.
+    - **`unmatched`**: nothing matched. Recorded, nothing saved, nothing
+      published. Not a failure.
+    - **`categorised`**: a code. Saved as the engine saves any, a new
+      `categorisations` row, append only, and the receipt republished.
+
+    ## What republishing changes, and what it does not
+
+    **The item in `Incoming\\` and a `publish_events` row, and nothing else.**
+    `publish_receipt()` overwrites `{receipt_id}.json` and records the attempt;
+    `_warn_if_already_published()` logs that the overwrite is deliberate. **No
+    client folder copy is written**, no status changes and `filed_path` is not
+    touched: this is a category reaching a receipt, not a filing.
+
+    The item is built as the poll's `ok` branch builds it, from the stored rows:
+    the latest extraction's figures, `validation_status` `ok`, no notes, no
+    `duplicate_of`, the stored line items' count. **Two values cannot be
+    recovered and are what the recovery sweep also publishes**: `asserted` is
+    None, because a phone sidecar's asserted values are not stored, and
+    `capture_date` is now.
+    """
+    receipt_id = receipt["receipt_id"]
+
+    if receipt.get("status") != "ok":
+        logger.info(
+            f"recategorise note for {receipt_id}: its status is "
+            f"{receipt.get('status')!r} and the pipeline categorises only 'ok' "
+            "receipts, so nothing is done")
+        return _recategorise_recorded(
+            repo, receipt_id, note, "not_eligible",
+            f"Not categorised: the receipt's status is {receipt.get('status')!r}, "
+            "and only an 'ok' receipt is categorised.",
+            detail={"status": receipt.get("status")})
+
+    held = repo.get_categorisation_for_receipt(receipt_id)
+    held_code = held and (held.get("correction_code") or held.get("suggested_code"))
+    if held_code:
+        logger.warning(
+            f"recategorise note for {receipt_id}: IntelliBooks Desktop holds no "
+            f"category for it and this pipeline holds {held_code!r}. The two "
+            "records disagree; nothing is overwritten")
+        return _recategorise_recorded(
+            repo, receipt_id, note, "already_categorised",
+            f"Not categorised: the pipeline already holds {held_code}.",
+            detail={"held_code": held_code})
+
+    extraction = repo.get_extraction_for_receipt(receipt_id)
+    if not extraction:
+        # An `ok` receipt always has one, so this is a fault and is reported
+        # as one: the note goes to `failed\` with the reason.
+        return ResolutionOutcome(
+            outcome="error", receipt_id=receipt_id,
+            message="This receipt has no extraction to categorise from.",
+            error_detail="an 'ok' receipt with no extraction row")
+
+    client_id = receipt.get("client_id")
+    extraction_id = extraction["extraction_id"]
+    stored_lines = line_items_from_json(extraction.get("line_items"))
+    _, sector, _ = _client_details(client_id)
+    categorisation = categorisation_engine.categorise(
+        receipt_id=receipt_id,
+        extraction_id=extraction_id,
+        supplier_name=extraction.get("supplier_name"),
+        client_id=client_id,
+        sector=sector,
+        gross_amount=extraction.get("gross_amount"),
+        line_items=stored_lines,
+    )
+
+    capital_item = referral_for(categorisation, extraction.get("gross_amount"), client_id)
+    if capital_item is not None:
+        return _recategorise_recorded(
+            repo, receipt_id, note, "referred",
+            "Not categorised: the answer looks like a capital purchase, which is "
+            "referred rather than posted.",
+            extraction_id=extraction_id, detail={"capital_item": capital_item})
+
+    categorisation = resolve_against_chart(categorisation, repo=repo)
+    if not categorisation.suggested_code:
+        return _recategorise_recorded(
+            repo, receipt_id, note, "unmatched",
+            "No rule, mapping or other layer matched this receipt.",
+            extraction_id=extraction_id,
+            detail={"match_source": categorisation.match_source})
+
+    repo.save_categorisation(
+        categorisation_id=str(uuid.uuid4()),
+        receipt_id=receipt_id,
+        extraction_id=extraction_id,
+        client_id=client_id,
+        sector=categorisation.sector,
+        mapping_id=categorisation.mapping_id,
+        suggested_code=categorisation.suggested_code,
+        suggested_name=categorisation.suggested_name,
+        confidence=categorisation.confidence,
+        match_source=categorisation.match_source,
+        matched_vendor=categorisation.matched_vendor,
+        needs_review=categorisation.needs_review,
+        categorised_at=_now(),
+    )
+
+    client_name, _, _ = _client_details(client_id)
+    sidecar_payload = make_enriched_sidecar(
+        receipt_id=receipt_id,
+        source=receipt.get("source"),
+        client_id=client_id,
+        client_name=client_name,
+        capture_date=_now(),
+        invoice_date=extraction.get("invoice_date"),
+        supplier=extraction.get("supplier_name"),
+        net=extraction.get("net_amount"),
+        vat=extraction.get("vat_amount"),
+        gross=extraction.get("gross_amount"),
+        currency=extraction.get("currency"),
+        category_code=categorisation.suggested_code,
+        category_name=categorisation.suggested_name,
+        confidence=categorisation.confidence,
+        validation_status="ok",
+        asserted=None,
+        original_filename=receipt["filename"],
+    )
+    published = publish_receipt(
+        repo, receipt_id, sidecar_payload, Path(receipt["file_path"]),
+        extra=extra_for([], categorisation=categorisation,
+                        line_items=stored_lines))
+
+    return _recategorise_recorded(
+        repo, receipt_id, note, "categorised",
+        (f"Categorised as {categorisation.suggested_code} "
+         f"{categorisation.suggested_name or ''}".strip()
+         + (" and republished." if published else
+            "; republishing failed and publish_events says why.")),
+        extraction_id=extraction_id,
+        detail={"code": categorisation.suggested_code,
+                "match_source": categorisation.match_source,
+                "republished": bool(published)},
+        category=categorisation)
+
+
 def apply_resolution_note(repo, categorisation_engine, note: dict) -> ResolutionOutcome:
     """Back-feed entry point. Design document 12.3.
 
@@ -3026,6 +3234,11 @@ def apply_resolution_note(repo, categorisation_engine, note: dict) -> Resolution
         # is that the receipt is already filed, which is a fact about this
         # side's row rather than a field Desktop can send.
         return _apply_corrected_note(repo, categorisation_engine, receipt, parsed)
+
+    if parsed.action == RECATEGORISE_ACTION:
+        # Item 79. The poll's own engine, so layer 5 runs only where
+        # `config.CLASSIFIER_ENABLED` turned it on.
+        return _apply_recategorise_note(repo, categorisation_engine, receipt, parsed)
 
     # Sub-step 10f.14. **The field chooses, not the action word.** See
     # `parse_resolution_note()` for what each shape means and

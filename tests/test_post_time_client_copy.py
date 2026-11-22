@@ -241,8 +241,12 @@ class TheNoteShapeTest(unittest.TestCase):
         before the list is updated. That is what it is for.
         """
         self.assertEqual(ATTACHED_ACTION, "attached")
+        # Item 79, 2026-11-22: a fifth word, `recategorise`, considered against
+        # this sub-step. It writes no client folder copy on any trigger, which
+        # `tests/test_recategorise_note.py` asserts by listing that folder.
         self.assertEqual(NOTE_ACTIONS,
-                         ("filed", "discarded", "attached", "corrected"))
+                         ("filed", "discarded", "attached", "corrected",
+                          "recategorise"))
 
     def test_it_parses_with_no_values_and_no_filed_path(self):
         note = parse_resolution_note(attached_note())
@@ -293,6 +297,8 @@ class TheNoteShapeTest(unittest.TestCase):
         # sub-step. They are not receipt notes and write no client folder copy.
         self.assertEqual(NOTE_APPLIED_OUTCOMES,
                          ("filed", "discarded", "attached", "corrected",
+                          # Item 79, 2026-11-22. No client folder copy.
+                          "recategorise",
                           "rule_saved", "rule_deleted",
                           # Flag F2 of step 10bu, 2026-11-14: not receipt actions.
                           "mapping_code_changed", "mapping_deleted"))

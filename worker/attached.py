@@ -93,6 +93,7 @@ from typing import Any, Dict, Optional
 
 import config
 from worker.attachments import (
+    ACT_POINTED,
     POINTED_SAME_BYTES,
     point_document,
     record_attachment,
@@ -423,6 +424,21 @@ def record_attached_document(repo, message: AttachedMessage,
                                already_recorded=True,
                                stored_path=Path(existing["file_path"]))
 
+    if not message.kind:
+        # D25. The same idempotency for an id pointed at a record already held:
+        # a message delivered again writes no second pointer and no row.
+        target = pointer_target(repo, message.receipt_id)
+        if target:
+            logger.info(
+                "the document for transaction %s is already recorded: id %s "
+                "points at receipt %s, so nothing is archived and no second "
+                "row is written",
+                message.transaction_id, message.receipt_id, target)
+            held = repo.get_receipt(target)
+            return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
+                                   already_recorded=True,
+                                   stored_path=Path(held["file_path"]) if held else None)
+
     if message.kind:
         # D10. The same idempotency for a document that filed as an App
         # Statement or an Attachment: the id Desktop minted is the row's id,
@@ -459,6 +475,29 @@ def record_attached_document(repo, message: AttachedMessage,
     if message.kind:
         return _record_kinded_document(repo, message, client, document, data)
 
+    # D25, Paul, 2026-11-30. One document attached to several bank lines, the
+    # instalment schedule on twelve direct debits, or one receipt on both
+    # halves of a split. Bytes this client already has as a document attached
+    # to a bank line are not filed again: the arriving id is pointed at that
+    # record, and its `attached` note at Post is answered through the pointer.
+    file_hash = compute_hash(data)
+    held = repo.find_blocker_by_hash(file_hash, message.client_id)
+    if held and held.status == config.BANK_ATTACHMENT_STATUS:
+        first = repo.get_receipt(held.receipt_id)
+        point_document(repo, message.receipt_id, held.receipt_id, POINTED_SAME_BYTES, {
+            "message_id": f"{MESSAGE_ID_PREFIX}:{message.transaction_id}",
+            "source": ATTACHED_ROW_SOURCE, "filename": message.filename,
+            "file_hash": file_hash, "file_path": None})
+        logger.info(
+            "document %s attached to transaction %s for client %s has the same "
+            "bytes as document %s, already attached to another transaction, so "
+            "nothing is filed again. Id %s now points at %s, and the note at "
+            "Post for either transaction is answered by that one record",
+            message.receipt_id, message.transaction_id, message.client_id,
+            held.receipt_id, message.receipt_id, held.receipt_id)
+        return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
+                               stored_path=Path(first["file_path"]))
+
     stored = save_inbox_file(message.receipt_id, message.client_id, document)
 
     repo.save_receipt(
@@ -469,7 +508,7 @@ def record_attached_document(repo, message: AttachedMessage,
         email_received_at=None,
         filename=message.filename,
         file_path=stored,
-        file_hash=compute_hash(data),
+        file_hash=file_hash,
         firm_id=client["firm_id"],
         client_id=message.client_id,
         source=ATTACHED_ROW_SOURCE,
@@ -601,6 +640,42 @@ def _record_kinded_document(repo, message: AttachedMessage, client: Dict[str, An
         if recorded.replaced_by else "")
     return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
                            stored_path=stored)
+
+
+def pointer_target(repo, document_id: str) -> Optional[str]:
+    """The id the newest `pointed` event under `document_id` names, or None.
+
+    Whatever it names, a receipt or a document. `receipt_pointed_at()` below
+    is the one that asks whether the record is still there to answer a note.
+    """
+    pointers = repo.list_attachment_events(document_id, ACT_POINTED)
+    if not pointers:
+        return None
+    try:
+        return json.loads(pointers[-1]["detail_json"]).get("document_id") or None
+    except (ValueError, AttributeError):
+        return None
+
+
+def receipt_pointed_at(repo, document_id: str) -> Optional[Dict[str, Any]]:
+    """The receipt D25 pointed `document_id` at, or None. **One step.**
+
+    Only a receipt still attached to a bank line, status
+    `config.BANK_ATTACHMENT_STATUS`. **A record since discarded is not
+    followed**, because the line that held it was detached and the note for
+    the other line has nothing to stand on: it fails into `failed\\` where it
+    can be seen, rather than writing a copy of a document somebody removed.
+
+    **Used for an `attached` note and for nothing else.** A `discarded` note
+    on a pointed line must not reach the record the other lines rely on, D25.
+    """
+    target = pointer_target(repo, document_id)
+    if not target:
+        return None
+    receipt = repo.get_receipt(target)
+    if not receipt or receipt.get("status") != config.BANK_ATTACHMENT_STATUS:
+        return None
+    return receipt
 
 
 def transaction_values(repo, receipt_id: str) -> Optional[Dict[str, Any]]:

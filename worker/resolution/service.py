@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import config
 from worker import attached, london_time, mapping_notes, note_fields, receipt_rules
-from worker.attachments import resolve_document
+from worker.attachments import ACT_DELETED, remove_attachment_client_copy, resolve_document
 from worker.categorisation.chart import get_chart_accounts_for_client
 from worker.client_copy import (
     REMOVAL_ALREADY_GONE,
@@ -3176,6 +3176,70 @@ def _attached_note_for_a_document(repo, note: ResolutionNote) -> Optional[Resolu
                  "it arrived. Nothing was changed."))
 
 
+def _discarded_note_for_a_document(repo, note: ResolutionNote) -> Optional[ResolutionOutcome]:
+    r"""A `discarded` note for an id that names an App Statement or an
+    Attachment, its own or through a pointer. D29, Paul, 2026-11-30. None when
+    the id names no such document, and the note goes on to the receipts.
+
+    **What it did before, established 2026-11-30 by
+    `tests/test_attach_pointer_and_replace.py` run red.** The note went
+    straight to `_receipt_for_note()`, found no `receipts` row, and landed in
+    `Resolutions\failed\` as `not_found` with the document still filed. **That
+    was true of a document's own id as well as a pointed one**, so it was not
+    only D21a's replacement that reached it: every App Statement attached with
+    a kind since D10, undone by `uberUndo()` or detached, did too.
+
+    **The same lookup the `attached` note uses**, `resolve_document()`, and
+    asked before the receipt for the same reason: the 14 backfilled weeks hold
+    a `reclassified` receipt and a `statements` row under one id, and asked
+    receipt first the note would mark a receipt nobody sees and leave the week
+    filed.
+
+    **What discarding a document does is what Delete on the Documents tab
+    does**, `apply_delete_note()`: the row goes with a `deleted` event holding
+    it as it was, **the archive copy stays**, and a resend of the same bytes is
+    let in afterwards. **The client folder copy goes only when the note says
+    so**, `delete_client_copy`, because that is the operator's answer and
+    `discard_receipt()` honours it the same way.
+
+    **A pointer to a receipt is not followed here**, D25: Detach on a pointed
+    line must not reach the record the other lines rely on.
+    """
+    if not note.receipt_id:
+        return None
+    document = resolve_document(repo, note.receipt_id)
+    if document is None:
+        for candidate in (note.receipt_id, attached.pointer_target(repo, note.receipt_id)):
+            if candidate and any(e.get("requested_at") == note.resolved_at
+                                 for e in repo.list_attachment_events(candidate, ACT_DELETED)):
+                return ResolutionOutcome(
+                    outcome="discarded", receipt_id=note.receipt_id,
+                    message="Already applied. Nothing was changed.")
+        return None
+    document_id = document["attachment_id"]
+    removed = remove_attachment_client_copy(document) if note.delete_client_copy else None
+    repo.remove_document_row(
+        document["table"], document_id,
+        {"before": document, "client_copy_deleted": removed,
+         "note_receipt_id": note.receipt_id, "note_action": "discarded",
+         "reason": note.reason},
+        note.resolved_at, act=ACT_DELETED)
+    pointed = (f", through document {document_id}, which this id was pointed at"
+               if document_id != note.receipt_id else "")
+    logger.info(
+        "IntelliBooks Desktop discarded document %s%s. Its %s row is removed "
+        "and its archive copy is kept at %s. Client folder copy: %s",
+        note.receipt_id, pointed, document["table"], document["file_path"],
+        f"deleted, {removed}" if removed else
+        ("kept, the note did not ask for it to go" if document.get("filed_path")
+         else "there was none"))
+    return ResolutionOutcome(
+        outcome="discarded", receipt_id=note.receipt_id,
+        client_copy_deleted=removed,
+        message=(f"Discarded the {document['kind']} {document_id}. The archive "
+                 "copy is kept."))
+
+
 def apply_resolution_note(repo, categorisation_engine, note: dict) -> ResolutionOutcome:
     """Back-feed entry point. Design document 12.3.
 
@@ -3230,7 +3294,25 @@ def apply_resolution_note(repo, categorisation_engine, note: dict) -> Resolution
         if filed_as_document is not None:
             return filed_as_document
 
+    if parsed.action == "discarded":
+        discarded_document = _discarded_note_for_a_document(repo, parsed)
+        if discarded_document is not None:
+            return discarded_document
+
     receipt = _receipt_for_note(repo, parsed)
+    if not receipt and parsed.action == ATTACHED_ACTION:
+        # D25, Paul, 2026-11-30. One document attached to several bank lines
+        # is one record, under the id of the line it was first attached to;
+        # the later ids were pointed at it on arrival. This note is answered
+        # by that record, so its client folder copy is written once, named
+        # from the transaction it was first attached to.
+        receipt = attached.receipt_pointed_at(repo, parsed.receipt_id)
+        if receipt:
+            logger.info(
+                "IntelliBooks Desktop says document %s is attached to a "
+                "transaction. It was pointed at receipt %s on arrival, the same "
+                "bytes attached to another transaction, so that record answers "
+                "this note", parsed.receipt_id, receipt["receipt_id"])
     if not receipt:
         return ResolutionOutcome(
             outcome="not_found", receipt_id=str(parsed.receipt_id or ""),

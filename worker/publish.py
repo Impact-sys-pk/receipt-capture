@@ -564,8 +564,21 @@ def _record(repo, receipt_id, destination, outcome, created_at,
             outcome, receipt_id, destination, error)
 
 
-def _warn_if_already_published(repo, receipt_id, destination) -> None:
+#: D26 of `2026-11-29_NOTE_client_folder_structure.md`, Paul, 2026-11-30. The
+#: one reason a caller passes today: D21a replaced a week's file and the kept
+#: document is published again so the item names the newer file.
+REPUBLISH_FILE_REPLACED = "the file was replaced"
+
+
+def _warn_if_already_published(repo, receipt_id, destination,
+                               republish_reason=None) -> None:
     """Say so when this receipt has landed before. **It does not refuse.**
+
+    **`republish_reason`, D26.** The WARNING below names one cause, an
+    auto-retry, and a replacement under D21a is not that, so every replacement
+    logged a reason that was false. With a reason the caller knows, one INFO
+    line says it instead. **With none, the WARNING is word for word as it
+    was**, and the call from `worker\\resolution\\service.py` passes none.
 
     Deliverable 4 of stage 4's pipeline brief, and flag 5 of
     `2026-09-09_REPORT_claude_code_stage1_piece3_publish.md`. With one status
@@ -594,6 +607,14 @@ def _warn_if_already_published(repo, receipt_id, destination) -> None:
     if not landed:
         return
     previous = landed[0]
+    if republish_reason:
+        logger.info(
+            "receipt %s republished: %s. To %s, where %s item(s) landed "
+            "before, the last at %s as %s",
+            receipt_id, republish_reason, destination, len(landed),
+            london_time.stamp(previous.get("created_at")),
+            previous.get("item_path"))
+        return
     logger.warning(
         "receipt %s is already published to %s: %s items(s) landed before, the "
         "last at %s as %s. Publishing again overwrites it, which is deliberate: "
@@ -607,7 +628,8 @@ def _warn_if_already_published(repo, receipt_id, destination) -> None:
 
 
 def publish_receipt(repo, receipt_id, sidecar, document,
-                    directory=None, destination=None, extra=None) -> bool:
+                    directory=None, destination=None, extra=None,
+                    republish_reason=None) -> bool:
     """Publish one receipt and record the attempt. **This never raises.**
 
     Sub-step 10f.36. Returns True when the item landed.
@@ -629,11 +651,13 @@ def publish_receipt(repo, receipt_id, sidecar, document,
     `directory` and `destination` are read from `config` at call time rather
     than bound at import, so a test can point them somewhere without reloading
     this module.
+
+    `republish_reason` is D26's: see `_warn_if_already_published()`.
     """
     directory = config.INTELLIBOOKS_PUBLISH_DIR if directory is None else Path(directory)
     destination = config.INTELLIBOOKS_DESTINATION if destination is None else destination
     now = datetime.now(timezone.utc).isoformat()
-    _warn_if_already_published(repo, receipt_id, destination)
+    _warn_if_already_published(repo, receipt_id, destination, republish_reason)
     try:
         item = build_item(sidecar, document, extra)
         written = write_item(directory, receipt_id, item)

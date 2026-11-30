@@ -59,7 +59,7 @@ from worker.filing import (
     platform_label,
     statement_destination,
 )
-from worker.publish import publish_receipt
+from worker.publish import REPUBLISH_FILE_REPLACED, publish_receipt
 
 logger = logging.getLogger(__name__)
 
@@ -200,12 +200,17 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
     `replace_same_week`, D21a, Paul's decision of 2026-11-30: a complete App
     Statement for a client, platform and week that already has a `statements`
     row replaces that row's file rather than filing beside it as `-2`. See
-    `_replace_statement()`. **True from the four arrival routes only**, the
+    `_replace_statement()`. ~~**True from the four arrival routes only**, the
     email and inbox routes in `app.py` and the attach route in
     `worker\\attached.py`. The two routes that turn an existing receipt into a
     document leave it False, because IntelliBooks Desktop holds that receipt
     under the arriving id and an item published under the kept id would not
-    tell it to drop the receipt.
+    tell it to drop the receipt.~~ **True from every caller from 2026-11-30,
+    D28, Paul's decision that D21a covers a change of kind**: the four arrival
+    routes and the two that turn an existing receipt into a document,
+    `reclassify_failed_receipt()` and `_receipt_to_attachment()`. The row
+    already filed survives. A change of kind on a document already recorded
+    goes through `_change_into_a_week_already_filed()` instead.
     """
     def place(dest: Path) -> None:
         if existing_copy and Path(existing_copy).is_file():
@@ -336,7 +341,8 @@ def _replace_statement(repo, kept_ids: list, record: dict, file_path: Path,
         f"{dest}; the earlier copy {removed or '(none in the client folder)'} was "
         f"removed and its archive copy {old['file_path']} is kept. Id {arriving_id} "
         f"now points at {keep_id}")
-    publish_document(repo, keep_id, replaces_receipt=replaces_receipt)
+    publish_document(repo, keep_id, replaces_receipt=replaces_receipt,
+                     republish_reason=REPUBLISH_FILE_REPLACED)
     return Recorded(keep_id, "statements", config.KIND_APP_STATEMENT, False,
                     replaced_by=arriving_id)
 
@@ -499,7 +505,8 @@ def item_for(record: dict, replaces_receipt: bool = False) -> dict:
     }
 
 
-def _publish(repo, record: dict, replaces_receipt: bool = False) -> bool:
+def _publish(repo, record: dict, replaces_receipt: bool = False,
+             republish_reason: Optional[str] = None) -> bool:
     """Write the item and record the attempt. **Never raises.**
 
     **Through `publish_receipt()`, the one function that writes an item**, held
@@ -517,15 +524,20 @@ def _publish(repo, record: dict, replaces_receipt: bool = False) -> bool:
         logger.error(f"cannot make {directory} to publish {document_id}: {error}")
     return publish_receipt(repo, document_id, item_for(record, replaces_receipt),
                            Path(record["file_path"]), directory=directory,
-                           destination=config.ATTACHMENTS_DESTINATION)
+                           destination=config.ATTACHMENTS_DESTINATION,
+                           republish_reason=republish_reason)
 
 
-def publish_document(repo, document_id: str, replaces_receipt: bool = False) -> bool:
+def publish_document(repo, document_id: str, replaces_receipt: bool = False,
+                     republish_reason: Optional[str] = None) -> bool:
+    """`republish_reason`, D26: passed by `_replace_statement()` only, so its
+    republish logs that the file was replaced rather than the auto-retry
+    WARNING. Every other republish of a document keeps that WARNING."""
     record = find_document(repo, document_id)
     if record is None:
         logger.error(f"no App Statement or Attachment {document_id} to publish")
         return False
-    return _publish(repo, record, replaces_receipt)
+    return _publish(repo, record, replaces_receipt, republish_reason=republish_reason)
 
 
 def publish_missing(repo) -> int:
@@ -578,7 +590,8 @@ def reclassify_failed_receipt(repo, receipt: dict, classification) -> Recorded |
             email_from=receipt.get("email_from"),
             email_received_at=receipt.get("email_received_at"),
             platform=classification.platform,
-            review_reasons=classification.review_reasons, replaces_receipt=True)
+            review_reasons=classification.review_reasons, replaces_receipt=True,
+            replace_same_week=True)
     repo.update_receipt_status(receipt_id, config.RECLASSIFIED_STATUS)
     return recorded
 
@@ -680,6 +693,14 @@ def apply_change_kind_note(repo, note: dict, *, to_receipt=None) -> ChangeKindOu
 
 def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
     document_id = parsed.document_id
+    # **Asked first, before the id is looked up**, D28, 2026-11-30. A change of
+    # kind that replaced a week already filed leaves the converted id with no
+    # row of its own, so a note delivered again would find nothing and fail.
+    # Its `kind_changed` event is still there under the id, with this note's
+    # `resolved_at`. Asked here it answers every path the same way.
+    if parsed.resolved_at in _applied_times(repo, document_id):
+        return ChangeKindOutcome(config.CHANGE_KIND_ACTION, document_id,
+                                 "Already applied. Nothing was changed.")
     record = find_document(repo, document_id)
     if record is None:
         receipt = repo.get_receipt(document_id)
@@ -690,10 +711,8 @@ def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
             return _receipt_to_attachment(repo, receipt, parsed)
         raise ChangeKindError("no receipt, App Statement or Attachment has this document_id")
 
+    # Already-applied is answered at the top of this function.
     applied = _applied_times(repo, document_id)
-    if parsed.resolved_at in applied:
-        return ChangeKindOutcome(config.CHANGE_KIND_ACTION, document_id,
-                                 "Already applied. Nothing was changed.")
     stale = note_fields.stale_reason(parsed.resolved_at, parsed.when, applied)
     if stale:
         raise ChangeKindError(stale)
@@ -718,12 +737,27 @@ def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
                                    review_reasons=json.dumps([NO_CLIENT]))
             repo.save_attachment_event(document_id, ACT_KIND_CHANGED, detail, parsed.resolved_at)
         else:
-            dest = _move_copy(
-                record.get("filed_path"),
-                lambda: statement_destination(
-                    folder, determine_tax_year(parsed.week_ending), parsed.platform,
-                    parsed.week_ending, archive.suffix),
-                archive)
+            kept = [k for k in repo.find_statements_for_week(
+                        record["client_id"], parsed.platform, parsed.week_ending)
+                    if k != document_id]
+            if kept:
+                return _change_into_a_week_already_filed(
+                    repo, record, parsed, kept, folder, archive, detail)
+            old = record.get("filed_path")
+            if _already_at_the_plain_name(old, folder, parsed.platform,
+                                          parsed.week_ending, archive.suffix):
+                # Already where it belongs, under the plain name. Moved, it
+                # would go to `unique_path()`'s `-2` beside where it was, which
+                # is what a change of kind keeping a statement in its own week
+                # did until 2026-11-30.
+                dest = Path(old)
+            else:
+                dest = _move_copy(
+                    old,
+                    lambda: statement_destination(
+                        folder, determine_tax_year(parsed.week_ending), parsed.platform,
+                        parsed.week_ending, archive.suffix),
+                    archive)
             if record["table"] == "statements":
                 repo.update_statement_period(document_id, parsed.platform,
                                              parsed.week_ending, dest)
@@ -769,6 +803,65 @@ def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
                              f"Changed to {parsed.kind}.")
 
 
+def _already_at_the_plain_name(old: Optional[str], folder: str, platform: str,
+                               week_ending: str, suffix: str) -> bool:
+    """Whether the client folder copy `old` is already the week's file under
+    the plain `{Platform}_{week}` name. Asked through `statement_destination()`,
+    the one route into that folder, for its folder; the name it returns is
+    not used, because with `old` there it is the `-2` beside it."""
+    if not old or not Path(old).is_file():
+        return False
+    dest = statement_destination(folder, determine_tax_year(week_ending), platform,
+                                 week_ending, suffix)
+    return Path(old) == dest.with_name(f"{platform_label(platform)}_{week_ending}{dest.suffix}")
+
+
+def _change_into_a_week_already_filed(repo, record: dict, parsed: ChangeKindNote,
+                                      kept: list, folder: str, archive: Path,
+                                      detail: dict) -> ChangeKindOutcome:
+    """A change of kind into an App Statement for a week that already has a
+    `statements` row. D28, Paul, 2026-11-30: D21a unchanged.
+
+    **The row already filed survives**, Paul's answer: it holds the
+    `statements` row and the client folder copy, and its id is the one bank
+    lines already use. `_replace_statement()` does what D21a does: the
+    converted file replaces the filed one, the earlier client folder copy
+    goes, the new copy takes the plain name, the archive keeps both, and the
+    converted id is pointed at the kept row.
+
+    **The converted document's own client folder copy is what becomes the
+    week's file**, moved rather than copied again, so nothing is left in the
+    folder it was in. Then its own row goes, with a `kind_changed` event
+    carrying this note's `resolved_at`, which is what `_apply()` reads to
+    answer the same note delivered again.
+
+    **No item is published under the converted id**, because it has no row
+    to publish. The kept row's item is published by `_replace_statement()`.
+    """
+    document_id = record["attachment_id"]
+    old_copy = record.get("filed_path")
+
+    def place(dest: Path) -> None:
+        if old_copy and Path(old_copy).is_file():
+            shutil.move(str(old_copy), str(dest))
+        else:
+            shutil.copy2(archive, dest)
+
+    arriving = dict(record, kind=config.KIND_APP_STATEMENT, platform=parsed.platform,
+                    week_ending=parsed.week_ending)
+    arriving.pop("table", None)
+    recorded = _replace_statement(repo, kept, arriving, archive, folder, place, False)
+    repo.remove_document_row(record["table"], document_id,
+                             dict(detail, replaced_into=recorded.document_id,
+                                  filed_path=None),
+                             parsed.resolved_at, act=ACT_KIND_CHANGED)
+    return ChangeKindOutcome(
+        config.CHANGE_KIND_ACTION, document_id,
+        f"Changed to {parsed.kind}. The week was already filed as document "
+        f"{recorded.document_id}, so this file replaced that one and this id "
+        f"now points at it.")
+
+
 #: Receipt statuses a change_kind from the Receipts tab refuses. `discarded`
 #: has been deleted, and `pending` is still being read. Every other status is
 #: let through, `ok` and `bank_attachment` included: Paul's decision of
@@ -804,7 +897,7 @@ def _receipt_to_attachment(repo, receipt: dict, parsed: ChangeKindNote) -> Chang
         email_from=receipt.get("email_from"),
         email_received_at=receipt.get("email_received_at"),
         platform=parsed.platform, week_ending=parsed.week_ending,
-        replaces_receipt=True, existing_copy=existing_copy)
+        replaces_receipt=True, existing_copy=existing_copy, replace_same_week=True)
     repo.update_receipt_status(document_id, config.RECLASSIFIED_STATUS)
     if existing_copy:
         repo.clear_receipt_filed_path(document_id)
@@ -813,6 +906,9 @@ def _receipt_to_attachment(repo, receipt: dict, parsed: ChangeKindNote) -> Chang
                    "filed_path": existing_copy},
         "kind": parsed.kind, "platform": parsed.platform,
         "week_ending": parsed.week_ending, "table": recorded.table,
+        # D28. The document this receipt became: its own id, or the week
+        # already filed whose file it replaced.
+        "document_id": recorded.document_id,
     }, parsed.resolved_at)
     return ChangeKindOutcome(config.CHANGE_KIND_ACTION, document_id,
                              f"Changed from a receipt to {parsed.kind}.")

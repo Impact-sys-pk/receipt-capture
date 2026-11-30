@@ -1268,7 +1268,14 @@ class DuplicateDetectionDoesNotDependOnTheTriggerTest(unittest.TestCase):
                                      # route's kinded branch. It refuses bytes
                                      # already a finished receipt for this
                                      # client, as the other four skip them.
-                                     + ["worker/attached.py::_record_kinded_document"],
+                                     + ["worker/attached.py::_record_kinded_document"]
+                                     # D25, 2026-11-30: a sixth, the attach
+                                     # route with no kind. It does not refuse:
+                                     # bytes already a `bank_attachment` for
+                                     # this client point the new id at that
+                                     # record, and any other status is passed
+                                     # by as before.
+                                     + ["worker/attached.py::record_attached_document"],
              "is_published": ["worker/extraction_pipeline.py::"
                               "process_extraction_result",
                               "worker/resolution/service.py::"

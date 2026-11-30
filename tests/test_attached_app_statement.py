@@ -601,10 +601,13 @@ class ASecondFileForTheWeekReplacesTheFirstTest(PollTestCase):
             self.assertEqual(everything_under(self.statements_folder()), [plain.name])
             self.assertEqual(plain.read_bytes(), CLEARER)
 
-    def test_a_receipt_turned_into_a_statement_does_not_replace(self):
-        """The two routes that convert an existing receipt leave
-        `replace_same_week` False, because Desktop holds that receipt under
-        its own id. Today's behaviour there: filed beside, as `-2`."""
+    def test_without_the_flag_a_statement_files_beside(self):
+        """`record_attachment()` with `replace_same_week` left at its default
+        files beside, as `-2`. ~~The two routes that convert an existing
+        receipt leave `replace_same_week` False~~ **From D28 no production
+        caller leaves it False**, `EveryCallerSaysWhetherItReplacesTest`; this
+        holds what the default itself does, and
+        `tests/test_attach_pointer_and_replace.py` holds the conversions."""
         from worker import attachments
         with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
             self.hand_over(message(receipt_id=FIRST_ID, transaction_id="txn-first"))
@@ -630,8 +633,9 @@ class ASecondFileForTheWeekReplacesTheFirstTest(PollTestCase):
 class EveryCallerSaysWhetherItReplacesTest(unittest.TestCase):
     """D21a over the set of callers, not one route at a time. Enumerated from
     the syntax tree, so a seventh caller of `record_attachment()` goes red and
-    has to be considered: an arrival replaces, a receipt converted into a
-    document does not."""
+    has to be considered. ~~an arrival replaces, a receipt converted into a
+    document does not~~ **From D28, Paul, 2026-11-30: every caller replaces**,
+    the two that convert a receipt included."""
 
     def test_the_set(self):
         import ast
@@ -654,8 +658,9 @@ class EveryCallerSaysWhetherItReplacesTest(unittest.TestCase):
             ("app.py", "process_once", True),
             ("app.py", "process_once", True),
             ("attached.py", "_record_kinded_document", True),
-            ("attachments.py", "reclassify_failed_receipt", None),
-            ("attachments.py", "_receipt_to_attachment", None),
+            # None until D28, 2026-11-30.
+            ("attachments.py", "reclassify_failed_receipt", True),
+            ("attachments.py", "_receipt_to_attachment", True),
         ], key=str), found)
 
 

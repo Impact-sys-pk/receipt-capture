@@ -281,9 +281,24 @@ class StatementCopyTest(unittest.TestCase):
             run_pipeline_once(RecordingExtractor(extraction_result()))
 
             self.assertEqual(statements(), [], "nothing was filed")
-            review_dir = config.REVIEW_ROOT / config.UNKNOWN_CLIENT_ID
-            self.assertTrue(review_dir.is_dir())
-            self.assertTrue(any(review_dir.iterdir()))
+            # ~~review_dir = config.REVIEW_ROOT / config.UNKNOWN_CLIENT_ID~~
+            # ~~self.assertTrue(any(review_dir.iterdir()))~~ Step 10br, Paul's
+            # answer of 2026-11-26 to question 8: recorded under UNKNOWN and
+            # marked for review, the same as a receipt, and never written only
+            # to Review, which nothing on screen reads. The test's name is kept
+            # so its history can be followed; "review" is now the state.
+            from worker.database.repository import Repository
+            repo = Repository()
+            try:
+                held = [dict(r) for r in repo._conn.execute(
+                    "SELECT client_id, kind, needs_review FROM attachments")]
+            finally:
+                repo.close()
+            self.assertEqual(held, [{"client_id": config.UNKNOWN_CLIENT_ID,
+                                     "kind": config.KIND_APP_STATEMENT,
+                                     "needs_review": 1}])
+            self.assertFalse((config.REVIEW_ROOT / config.UNKNOWN_CLIENT_ID).exists(),
+                             "it was written to Review")
 
 
 if __name__ == "__main__":

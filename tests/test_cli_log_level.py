@@ -46,6 +46,8 @@ gets.
 
 import ast
 import json
+
+from live_paths import TEMP_CLIENT_FOLDERS  # D6, 2026-11-29
 import logging
 import os
 import subprocess
@@ -393,6 +395,8 @@ def run_child(tmp: Path, script=CHILD):
             "client_top_folder": str(practice / "Clients"),
             "publish_destinations": {"intellibooks": "Incoming"},
             "client_copy_trigger": "publish",
+            # D6, 2026-11-29: `_client_folders()` refuses a record without it.
+            "client_folders": dict(TEMP_CLIENT_FOLDERS),
         }],
     }), encoding="utf-8")
 

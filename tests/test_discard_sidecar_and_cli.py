@@ -517,9 +517,9 @@ class TheCliSaysWhatItLeftTest(unittest.TestCase):
         try:
             env.seed(repo, receipt_id=receipt_id, status=status,
                      supplier_name="Apcoa Parking", gross_amount=96.0)
-            document = (config.CLIENTS_ROOT / "Test Client" /
-                        config.CLIENT_INTELLIBOOKS_FOLDER_NAME /
-                        config.CLIENT_RECEIPTS_FOLDER_NAME / "2025-26" /
+            # D6, 2026-11-29: the fixture's receipts template, live_paths.TEMP_CLIENT_FOLDERS.
+            document = (config.CLIENTS_ROOT / "Test Client" / "Test Source" /
+                        "2025-26" / "Receipt Copies" /
                         "2026-04-01_apcoa-parking_96.00.pdf")
             document.parent.mkdir(parents=True, exist_ok=True)
             document.write_bytes(b"the copy in the client folder")

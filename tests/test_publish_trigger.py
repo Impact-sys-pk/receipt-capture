@@ -465,9 +465,15 @@ class NothingElsePublishesTest(unittest.TestCase):
             for node in self._calls_to(tree, "publish_receipt"):
                 sites.append(f"{path.as_posix()}::"
                              f"{_enclosing_function(tree, node)}")
+        # Step 10br, 2026-11-27: a fourth, `worker/attachments.py::_publish`,
+        # which publishes an Attachment item into
+        # `Intellibills\Incoming\Attachments\` under its own destination. It goes
+        # through this function rather than beside it, so every Attachment item
+        # is recorded, which is what the test below holds.
         self.assertEqual(
             sorted(sites),
             ["app.py::_publish_unpublished_receipts",
+             "worker/attachments.py::_publish",
              "worker/extraction_pipeline.py::process_extraction_result",
              "worker/resolution/service.py::_apply_recategorise_note"],
             f"publish_receipt() is called from {sorted(sites)}")

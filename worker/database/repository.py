@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 #: `tests/test_attached_document_reach.py` asserts this set against the statuses
 #: the database can hold, enumerated from the syntax tree, so a ninth status is
 #: a decision rather than an accident.
+#:
+#: **`config.RECLASSIFIED_STATUS` is here, step 10br, for `discarded`'s
+#: reason.** The receipt was read as a receipt when it arrived, and the
+#: classifier later calling it an Attachment does not unmake that work.
 PROCESSED_STATUSES = (
     "ok",
     "needs_review",
@@ -46,6 +50,7 @@ PROCESSED_STATUSES = (
     "failed",
     "retry_exhausted",
     "discarded",
+    config.RECLASSIFIED_STATUS,
 )
 
 
@@ -1678,3 +1683,202 @@ class Repository:
             (status, receipt_id)
         )
         self._conn.commit()
+
+    # Step 10br: Attachments. ------------------------------------------------
+    #
+    # **The SQL for the two new tables lives here and nowhere else**, as every
+    # other table's does. `worker/attachments.py` decides; this writes.
+
+    #: The columns of `attachments`, in schema order. One list, so the insert
+    #: and the row a move carries cannot disagree about what a row holds.
+    ATTACHMENT_COLUMNS = (
+        "attachment_id", "firm_id", "client_id", "kind", "platform",
+        "week_ending", "source", "message_id", "email_subject", "email_from",
+        "email_received_at", "filename", "file_hash", "file_path", "filed_path",
+        "needs_review", "review_reasons", "created_at", "updated_at",
+    )
+
+    def _insert_attachment(self, row: dict) -> None:
+        """No commit: every caller is a single write or part of a move."""
+        values = tuple(
+            None if row.get(column) is None else
+            (str(row[column]) if column in ("file_path", "filed_path") else row[column])
+            for column in self.ATTACHMENT_COLUMNS)
+        self._conn.execute(
+            f"INSERT INTO attachments ({', '.join(self.ATTACHMENT_COLUMNS)}) "
+            f"VALUES ({', '.join('?' * len(self.ATTACHMENT_COLUMNS))})", values)
+
+    def save_attachment(self, row: dict) -> None:
+        """Insert one `attachments` row. Every column is stated by the caller."""
+        missing = [c for c in self.ATTACHMENT_COLUMNS if c not in row]
+        if missing:
+            raise ValueError(f"an attachments row must state every column; missing {missing}")
+        self._insert_attachment(row)
+        self._conn.commit()
+
+    def get_attachment(self, attachment_id: str) -> Optional[dict]:
+        row = self._conn.execute(
+            "SELECT * FROM attachments WHERE attachment_id = ?", (attachment_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def get_statement(self, statement_id: str) -> Optional[dict]:
+        row = self._conn.execute(
+            "SELECT * FROM statements WHERE statement_id = ?", (statement_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def update_attachment(self, attachment_id: str, **fields) -> None:
+        """Change named columns on one `attachments` row, and `updated_at`.
+
+        Refuses a column the table does not have, rather than building SQL from
+        an arbitrary name.
+        """
+        unknown = [f for f in fields if f not in self.ATTACHMENT_COLUMNS
+                   or f == "attachment_id"]
+        if unknown:
+            raise ValueError(f"not an updatable attachments column: {unknown}")
+        fields = dict(fields, updated_at=datetime.now(timezone.utc).isoformat())
+        if "filed_path" in fields and fields["filed_path"] is not None:
+            fields["filed_path"] = str(fields["filed_path"])
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        self._conn.execute(
+            f"UPDATE attachments SET {assignments} WHERE attachment_id = ?",
+            (*fields.values(), attachment_id))
+        self._conn.commit()
+
+    def update_statement_period(self, statement_id: str, platform: str,
+                                week_ending: str, filed_path) -> None:
+        """A kind change that keeps an App Statement an App Statement, with a
+        new platform or week ending and so a new client folder copy. The
+        table's columns only; `statements` is not widened."""
+        self._conn.execute(
+            "UPDATE statements SET platform = ?, week_ending = ?, filed_path = ? "
+            "WHERE statement_id = ?",
+            (platform, week_ending, None if filed_path is None else str(filed_path),
+             statement_id))
+        self._conn.commit()
+
+    def find_document_by_hash(self, file_hash: str, client_id: str) -> Optional[str]:
+        """This client's App Statement or Attachment with these bytes, if any.
+
+        Step 10br, Paul's decision put to him on 2026-11-26: the new table has
+        its own file-content duplicate check, so a bank statement emailed twice
+        is one row. **Both tables, because one document id lives in one or the
+        other** and a kind change moves it, so asking only one would let the
+        same bytes in twice after a move. Scoped to the client, 10f.18's rule.
+        """
+        row = self._conn.execute(
+            "SELECT statement_id AS document_id FROM statements "
+            "WHERE file_hash = ? AND client_id = ? "
+            "UNION ALL "
+            "SELECT attachment_id FROM attachments "
+            "WHERE file_hash = ? AND client_id = ? LIMIT 1",
+            (file_hash, client_id, file_hash, client_id)
+        ).fetchone()
+        return row["document_id"] if row else None
+
+    def save_attachment_event(self, document_id: str, act: str, detail: dict,
+                              requested_at: Optional[str] = None,
+                              commit: bool = True) -> str:
+        """Append one `attachment_events` row. Never updated, never deleted."""
+        event_id = str(uuid.uuid4())
+        self._conn.execute(
+            "INSERT INTO attachment_events "
+            "(event_id, document_id, act, detail_json, requested_at, recorded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (event_id, document_id, act,
+             json.dumps(detail, ensure_ascii=False, default=str),
+             requested_at, datetime.now(timezone.utc).isoformat()))
+        if commit:
+            self._conn.commit()
+        return event_id
+
+    def list_attachment_events(self, document_id: str, act: Optional[str] = None) -> list[dict]:
+        """Every event for one document, oldest first."""
+        sql = "SELECT * FROM attachment_events WHERE document_id = ?"
+        params: tuple = (document_id,)
+        if act is not None:
+            sql += " AND act = ?"
+            params += (act,)
+        sql += " ORDER BY recorded_at, rowid"
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def move_attachment_to_statement(self, attachment_id: str, statement: dict,
+                                     event_detail: dict, requested_at: Optional[str]) -> None:
+        """An incomplete App Statement, now complete, becomes a `statements` row.
+
+        **One transaction**: the insert, the delete and the event land together
+        or not at all, so a document is never in both tables or in neither.
+        The event holds the row as it was, so nothing is lost by the delete.
+        """
+        with self._conn:
+            self._conn.execute("""
+                INSERT INTO statements
+                    (statement_id, client_id, platform, week_ending,
+                     source, file_hash, file_path, filed_path, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (attachment_id, statement["client_id"], statement["platform"],
+                  statement["week_ending"], statement["source"], statement["file_hash"],
+                  str(statement["file_path"]),
+                  None if statement.get("filed_path") is None else str(statement["filed_path"]),
+                  statement.get("status", "filed"), statement["created_at"]))
+            self._conn.execute("DELETE FROM attachments WHERE attachment_id = ?",
+                               (attachment_id,))
+            self.save_attachment_event(attachment_id, "kind_changed", event_detail,
+                                       requested_at, commit=False)
+
+    def move_statement_to_attachment(self, statement_id: str, attachment: dict,
+                                     event_detail: dict, requested_at: Optional[str]) -> None:
+        """An App Statement that is not one becomes an `attachments` row.
+
+        One transaction, for `move_attachment_to_statement()`'s reason.
+        """
+        with self._conn:
+            self._insert_attachment(attachment)
+            self._conn.execute("DELETE FROM statements WHERE statement_id = ?",
+                               (statement_id,))
+            self.save_attachment_event(statement_id, "kind_changed", event_detail,
+                                       requested_at, commit=False)
+
+    def remove_document_row(self, table: str, document_id: str, event_detail: dict,
+                            requested_at: Optional[str], act: str = "kind_changed") -> None:
+        """Delete one App Statement or Attachment row, with its event, together.
+
+        Two callers. A document that has become a receipt: the `receipts` row
+        is written first by `save_receipt()`, the one writer of that table's
+        INSERT, and this is the second half. And Delete on the Documents tab,
+        Paul's decision of 2026-11-27, with `act` `deleted`. The event holds
+        the row as it was, so the delete loses nothing but the row. `table` is
+        checked against the two names it may be, so no other table can be
+        reached through it.
+        """
+        key = {"statements": "statement_id", "attachments": "attachment_id"}.get(table)
+        if key is None:
+            raise ValueError(f"remove_document_row() reaches statements or attachments, not {table!r}")
+        with self._conn:
+            self._conn.execute(f"DELETE FROM {table} WHERE {key} = ?", (document_id,))
+            self.save_attachment_event(document_id, act, event_detail,
+                                       requested_at, commit=False)
+
+    def documents_not_published(self, destination: str) -> list[tuple[str, str]]:
+        """(table, id) for every App Statement and Attachment with no landed item.
+
+        The recovery sweep's question: has an item for this document ever
+        landed at `destination`? A `failed` row alone, or no row, means no.
+        """
+        rows = self._conn.execute("""
+            SELECT 'statements' AS tbl, statement_id AS document_id, created_at
+            FROM statements s
+            WHERE NOT EXISTS (SELECT 1 FROM publish_events p
+                              WHERE p.receipt_id = s.statement_id
+                                AND p.destination = ? AND p.outcome = 'published')
+            UNION ALL
+            SELECT 'attachments', attachment_id, created_at
+            FROM attachments a
+            WHERE NOT EXISTS (SELECT 1 FROM publish_events p
+                              WHERE p.receipt_id = a.attachment_id
+                                AND p.destination = ? AND p.outcome = 'published')
+            ORDER BY created_at
+        """, (destination, destination)).fetchall()
+        return [(r["tbl"], r["document_id"]) for r in rows]

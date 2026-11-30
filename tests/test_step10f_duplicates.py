@@ -679,7 +679,10 @@ class EmbeddedImageGuardTest(unittest.TestCase):
 
         self.assertEqual(sorted(found), sorted(set(found)),
                          f"a statement was counted twice: {found}")
-        self.assertEqual(len(found), 3,
+        # ~~3~~ Step 10br, 2026-11-27: four. `_classify_email_documents()`
+        # asks the same question before classifying, so a duplicate costs no
+        # classification call, and in the same guarded shape.
+        self.assertEqual(len(found), 4,
                          f"the number of find_blocker_by_hash call sites moved: {found}")
         self.assertEqual(
             offenders, [],

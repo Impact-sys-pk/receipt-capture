@@ -943,9 +943,9 @@ class TheThreeTriggersTest(AttachedTestCase):
     """What Desktop needs to know before it decides whether to send at all."""
 
     def receipts_dir(self, tax_year="2025-26"):
-        return (config.CLIENTS_ROOT / "Test Client" /
-                config.CLIENT_INTELLIBOOKS_FOLDER_NAME /
-                config.CLIENT_RECEIPTS_FOLDER_NAME / tax_year)
+        # D6, 2026-11-29: the fixture's receipts template, live_paths.TEMP_CLIENT_FOLDERS.
+        return (config.CLIENTS_ROOT / "Test Client" / "Test Source" / tax_year /
+                "Receipt Copies")
 
     def test_on_post_the_copy_is_written_and_named_from_the_transaction(self):
         with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
@@ -959,7 +959,7 @@ class TheThreeTriggersTest(AttachedTestCase):
 
             self.assertEqual(
                 everything_under(config.CLIENTS_ROOT),
-                ["Test Client/IntelliBooks/Receipts/2025-26/"
+                ["Test Client/Test Source/2025-26/Receipt Copies/"
                  "2026-04-01_apcoa-parking-8841-london_96.00.pdf"],
                 "the Post-time message did not produce the copy, or named it "
                 "from something other than the transaction")

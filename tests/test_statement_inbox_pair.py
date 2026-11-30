@@ -179,6 +179,23 @@ def statements_rows():
         repo.close()
 
 
+def marked_attachments():
+    """App Statements recorded in `attachments` and marked for review.
+
+    Step 10br. ~~`review_files()` was the evidence a statement had been held~~:
+    Paul's answers of 2026-10-21 and 2026-11-26 put an App Statement with no
+    client, no platform or no week ending in `attachments`, marked for review
+    and published, and never only in `Intellibills\\Review\\`, which nothing on
+    screen reads.
+    """
+    repo = Repository()
+    try:
+        return rows(repo, "SELECT * FROM attachments WHERE kind = ? AND needs_review = 1",
+                    (config.KIND_APP_STATEMENT,))
+    finally:
+        repo.close()
+
+
 def last_run_stats():
     """The stats of the most recent poll, off `runs.ndjson`."""
     lines = [line for line in
@@ -217,7 +234,11 @@ class EveryStatementExitMovesThePairTest(unittest.TestCase):
             drop_pair(payload=sidecar(client_id="Client_999"))
             poll()
             self.assertEqual(statements_rows(), [], "it was filed anyway")
-            self.assertTrue(review_files(), "it did not reach Review")
+            # ~~self.assertTrue(review_files(), "it did not reach Review")~~
+            # Step 10br: recorded under UNKNOWN and marked for review.
+            held, = marked_attachments()
+            self.assertEqual(held["client_id"], config.UNKNOWN_CLIENT_ID)
+            self.assertEqual(review_files(), [], "it was written to Review")
             self.assert_the_pair_moved()
 
     def test_a_statement_with_no_week_ending_leaves_the_inbox(self):
@@ -225,7 +246,8 @@ class EveryStatementExitMovesThePairTest(unittest.TestCase):
             drop_pair(payload=sidecar(week_ending=REMOVE))
             poll()
             self.assertEqual(statements_rows(), [])
-            self.assertTrue(review_files())
+            # ~~self.assertTrue(review_files())~~ Step 10br.
+            self.assertEqual(len(marked_attachments()), 1)
             self.assert_the_pair_moved()
 
     def test_a_statement_with_no_platform_leaves_the_inbox(self):
@@ -235,7 +257,8 @@ class EveryStatementExitMovesThePairTest(unittest.TestCase):
             drop_pair(payload=sidecar(platform=REMOVE))
             poll()
             self.assertEqual(statements_rows(), [])
-            self.assertTrue(review_files())
+            # ~~self.assertTrue(review_files())~~ Step 10br.
+            self.assertEqual(len(marked_attachments()), 1)
             self.assert_the_pair_moved()
 
     def test_the_duplicate_branch_still_leaves_the_inbox(self):
@@ -316,12 +339,13 @@ class TheReviewCopiesStopAccumulatingTest(unittest.TestCase):
             for _ in range(self.POLLS):
                 poll()
 
-            copies = [name for name in review_files()
-                      if name.endswith(".pdf")]
+            # ~~copies into Review~~ Step 10br: the record is an attachments
+            # row now, so that is what must not multiply.
+            held = marked_attachments()
             self.assertEqual(
-                len(copies), 1,
-                f"{self.POLLS} polls wrote {len(copies)} copies into Review: "
-                f"{review_files()}")
+                len(held), 1,
+                f"{self.POLLS} polls wrote {len(held)} attachments rows")
+            self.assertEqual(review_files(), [])
 
     def test_a_statement_missing_metadata_is_reviewed_once(self):
         with TempEnvironment():
@@ -329,9 +353,8 @@ class TheReviewCopiesStopAccumulatingTest(unittest.TestCase):
             for _ in range(self.POLLS):
                 poll()
 
-            copies = [name for name in review_files()
-                      if name.endswith(".pdf")]
-            self.assertEqual(len(copies), 1, review_files())
+            self.assertEqual(len(marked_attachments()), 1)
+            self.assertEqual(review_files(), [])
 
     def test_the_flag_is_counted_once_rather_than_once_a_poll(self):
         """`review_flags_issued` climbed with the copies. The stat is the thing

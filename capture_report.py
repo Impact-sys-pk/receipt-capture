@@ -61,24 +61,29 @@ from pathlib import Path
 
 import config
 from worker import attached, london_time
-from worker.filing import determine_tax_year, get_client_directory
+from worker.filing import client_subfolder, determine_tax_year
 
-#: The folder inside the client's own `IntelliBooks\` folder that holds this
-#: client's capture reports. Step 10ai, amendment 388, Paul's decision of
-#: 2026-09-13, confirmed 2026-09-18.
-#:
-#: **A string rather than a `Path` constant**, joined onto a client directory at
-#: call time, which is exactly what `config.CLIENT_RECEIPTS_FOLDER_NAME` and
-#: `CLIENT_STATEMENTS_FOLDER_NAME` are and why. It is here rather than beside
-#: those two because there is one writer and because adding it there means
-#: editing the comment that records amendment 170. See `output_dir_for()`.
-CLIENT_REPORTS_FOLDER_NAME = "Reports"
+# ~~CLIENT_REPORTS_FOLDER_NAME = "Reports"~~ **Deleted 2026-11-29, D6 and D7 of
+# `2026-11-29_NOTE_client_folder_structure.md`.** The folder is the firm's
+# `capture_reports` template in firms.json, `Capture Reports` on Paul's decision,
+# and it sits in the client folder with no `IntelliBooks\` level above it. See
+# `output_dir_for()`.
 
 
 def output_dir_for(client_folder_name: str) -> Path:
     r"""Where this client's capture reports go.
 
-    `Clients\{client_folder_name}\IntelliBooks\Reports\`.
+    ~~`Clients\{client_folder_name}\IntelliBooks\Reports\`.~~ **From 2026-11-29,
+    `Clients\{client_folder_name}\` plus the firm's `capture_reports` template**,
+    which reads `Capture Reports` on Paul's decision, D7. It may carry no token,
+    for the reason given below for having no year.
+
+    **No stored path anywhere, checked 2026-11-29**: `main()` opens the database
+    read-only and writes the file and the screen, nothing else. So a changed
+    template strands old reports and breaks nothing, which is why this folder is
+    not one the start guard refuses over.
+
+    The paragraphs below are the history of this folder and are kept as written.
 
     **Matched to where receipts and statements already live**, which is what step
     10ai asks for: both are `get_client_directory()` joined to a named kind
@@ -152,7 +157,7 @@ def output_dir_for(client_folder_name: str) -> Path:
     70 further references to section 18 remain across 16 production files,
     counted 2026-09-18 and reported as a finding rather than fixed here.
     """
-    return get_client_directory(client_folder_name) / CLIENT_REPORTS_FOLDER_NAME
+    return client_subfolder(client_folder_name, config.FOLDER_CAPTURE_REPORTS)
 
 #: The columns each scope selects on, named in the output so a reader never has
 #: to infer which one answered their question.
@@ -236,6 +241,12 @@ OUTCOMES = {
         "Attached to a bank transaction",
         "Attached to a bank transaction: handed over from the books as "
         "evidence, so it is never read or published on its own."),
+    # Step 10br, Paul's decision of 2026-11-27.
+    config.RECLASSIFIED_STATUS: Outcome(
+        "Not a receipt",
+        "Not a receipt: on a later look it turned out to be a statement or "
+        "another document, and it is now listed with the client's Attachments "
+        "rather than the receipts."),
 }
 
 _TAX_YEAR = re.compile(r"^\d{4}-\d{2}$")

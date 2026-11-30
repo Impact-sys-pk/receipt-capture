@@ -82,10 +82,9 @@ DOCUMENT_NAME = "2026-04-01_apcoa-parking_12.00.pdf"
 #: Where the copy lands inside the client's own folder. The same three segments
 #: `test_stage4_client_copy.py` asserts, kept here as the relative path the log
 #: line is supposed to carry.
-RELATIVE_DOCUMENT = (
-    f"{config.CLIENT_INTELLIBOOKS_FOLDER_NAME}/"
-    f"{config.CLIENT_RECEIPTS_FOLDER_NAME}/2025-26/{DOCUMENT_NAME}"
-)
+#: ~~`IntelliBooks/Receipts/2025-26/...`~~ D5 removed the IntelliBooks level on
+#: 2026-11-29 and the folder is the fixture's receipts template now.
+RELATIVE_DOCUMENT = f"Test Source/2025-26/Receipt Copies/{DOCUMENT_NAME}"
 
 
 def delivery_dir() -> Path:
@@ -450,9 +449,7 @@ class TheCopySurvivesALogFailureTest(unittest.TestCase):
             written = everything_under(config.CLIENTS_ROOT)
             self.assertEqual(
                 written,
-                [f"{FOLDER}/{config.CLIENT_INTELLIBOOKS_FOLDER_NAME}/"
-                 f"{config.CLIENT_RECEIPTS_FOLDER_NAME}/2025-26/"
-                 f"{DOCUMENT_NAME}"])
+                [f"{FOLDER}/{RELATIVE_DOCUMENT}"])
 
     def test_the_copy_is_still_recorded_as_the_filed_path(self):
         with TempEnvironment(), trigger("publish"), self._break_the_log():
@@ -609,7 +606,14 @@ class OneWriterTest(unittest.TestCase):
             if names & wanted:
                 found[path.relative_to(source_guards.REPO_ROOT).as_posix()] = \
                     sorted(names & wanted)
-        self.assertEqual(sorted(found), ["worker/client_copy.py"],
+        # **The migration is the second writer, by decision.** D16 of
+        # 2026-11-29_NOTE_client_folder_structure.md, Paul's decision of
+        # 2026-11-29: it appends one line per moved document giving its new
+        # path, and rewrites no line. This guard found it on the first run, and
+        # it stays narrow: a one-off script run by hand with the pipeline
+        # stopped, appending only on --write.
+        self.assertEqual(sorted(found), ["migrate_2026_11_29_client_folders.py",
+                                         "worker/client_copy.py"],
                          f"the delivery log has more than one writer: {found}")
 
 

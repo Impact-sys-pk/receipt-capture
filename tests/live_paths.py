@@ -250,6 +250,13 @@ TEMP_UNSYNCED_ROOT.mkdir(parents=True, exist_ok=True)
 os.environ[PRACTICE_VAR] = str(TEMP_PRACTICE_ROOT)
 os.environ[UNSYNCED_VAR] = str(TEMP_UNSYNCED_ROOT)
 
+# Step 10br. **No real classification call can come from the suite.** Set to
+# empty rather than popped: config.py's load_dotenv() does not override a
+# variable that is already in the environment, so an empty one here outlives a
+# real key in .env, and config reads empty as absent. Every test classifies
+# through a fake, tests/classifier_default.py by default.
+os.environ["ANTHROPIC_API_KEY"] = ""
+
 # RESOLUTIONS_DIR needs no clearing here. It had an environment override of its
 # own until 2026-09-13, read before the fall back to INTELLIBILLS_ROOT, so a
 # value set in .env would have survived this redirect and pointed at the live
@@ -292,6 +299,26 @@ CLIENT_COPY_TRIGGER_FIELD = "client_copy_trigger"
 #: sets `config.CLIENT_COPY_TRIGGER` and restores it, which is what
 #: `tests/test_stage4_client_copy.py`'s `trigger()` does.
 TEMP_CLIENT_COPY_TRIGGER = "publish"
+
+#: The `client_folders` block, D6, added 2026-11-29. Matching
+#: config.CLIENT_FOLDERS_FIELD and the keys in worker/client_folder_template.py,
+#: which this file may not import to ask.
+CLIENT_FOLDERS_FIELD = "client_folders"
+
+#: **Every value differs from the live one, and from the old IntelliBooks\
+#: layout, on purpose**, the reason `TEMP_CLIENT_TOP_FOLDER` is not called
+#: `Clients`: a test passing against these proves the pipeline reads the
+#: setting, and a regression to a literal goes red rather than matching by
+#: luck. `{tax_year}` is deliberately not in the same position in every one.
+TEMP_CLIENT_FOLDERS = {
+    "receipts": "Test Source/{tax_year}/Receipt Copies",
+    "app_statements": "Test Source/Platform/{tax_year}/{platform}",
+    "bank_statements": "Test Source/Bank",
+    "other_attachments": "Test Source/Other",
+    "capture_reports": "Test Capture Reports",
+    "hmrc_summaries": "Test Workings/{tax_year}/HMRC",
+    "handover_pack": "Test Handover/{pack_date}",
+}
 
 #: The pretend firm's id. **Flag F6, Paul's decision of 2026-11-14, option B of
 #: two.** It was `FIRM001`, which is his real firm's id in
@@ -357,6 +384,8 @@ def write_firm_record(practice_root=None, client_top_folder=None,
                     # predicted exactly this, which is why the box and the
                     # value were built before the reader.
                     CLIENT_COPY_TRIGGER_FIELD: copy_trigger,
+                    # D6, added 2026-11-29, for the same reason again.
+                    CLIENT_FOLDERS_FIELD: dict(TEMP_CLIENT_FOLDERS),
                 }],
             },
             indent=2,

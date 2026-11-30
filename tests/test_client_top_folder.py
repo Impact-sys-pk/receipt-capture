@@ -30,6 +30,8 @@ from `.env` behind the test's back.
 
 import ast
 import json
+
+from live_paths import TEMP_CLIENT_FOLDERS  # D6, 2026-11-29
 import os
 import subprocess
 import sys
@@ -69,6 +71,9 @@ FIRM = {
     # record without it. Amendment 294 predicted exactly this cost, which is
     # why the Firm Settings box and Paul's value were built before the reader.
     "client_copy_trigger": "publish",
+    # Added 2026-11-29, D6, for the same reason again: `_client_folders()`
+    # refuses a record without it.
+    "client_folders": dict(TEMP_CLIENT_FOLDERS),
 }
 
 

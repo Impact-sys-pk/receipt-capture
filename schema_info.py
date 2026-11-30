@@ -41,6 +41,9 @@ DESCRIPTIONS = {
     # database created before then still holds that table, empty.
     "categorisation_rules": "Layer 0: the rules a person authors, scoped client, firm or sector",
     "rule_mapping_events": "Audit trail, append-only: every rule and mapping write or refusal. F8",
+    # Step 10br, 2026-11-27.
+    "attachments": "Bank Statements, Other Attachments and incomplete App Statements. 10br",
+    "attachment_events": "Audit trail, append-only: classifications and kind changes. 10br",
 }
 
 NO_DESCRIPTION = "NO DESCRIPTION in schema_info.py: add one to DESCRIPTIONS"

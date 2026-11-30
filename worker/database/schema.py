@@ -219,6 +219,81 @@ SCHEMA_SQL = """
         CREATE INDEX IF NOT EXISTS idx_statements_file_hash
             ON statements(file_hash);
 
+        -- Step 10br, Paul's decisions of 2026-10-21. Bank Statements and Other
+        -- Attachments have a table of their own, decision two, "Their own",
+        -- because `statements` above carries platform and week_ending NOT NULL
+        -- and is not widened.
+        --
+        -- **An App Statement is here only while it is incomplete.** Paul's
+        -- answer of 2026-10-21: one whose platform or week ending could not be
+        -- read, or whose client could not be resolved, is recorded here with
+        -- kind app_statement and needs_review 1, and has no `statements` row
+        -- until both are supplied. A complete one is a `statements` row.
+        --
+        -- **One document id in either table, never both.** A change of kind
+        -- moves the row between the two, or to `receipts`, keeping the id, and
+        -- attachment_events below holds the row as it was before the move.
+        --
+        -- file_path and filed_path mean what they mean on `receipts` and
+        -- `statements`: the archive copy and the client folder copy. message_id
+        -- is `{source}:{filename}` for a folder arrival, as on `receipts`.
+        -- review_reasons is a JSON list of sentences for the Documents tab.
+        -- No column carries a default, per 10d.23 to 10d.28.
+        CREATE TABLE IF NOT EXISTS attachments (
+            attachment_id       TEXT PRIMARY KEY NOT NULL,
+            firm_id             TEXT NOT NULL,
+            client_id           TEXT NOT NULL,
+            kind                TEXT NOT NULL,
+            platform            TEXT,
+            week_ending         TEXT,
+            source              TEXT NOT NULL,
+            message_id          TEXT NOT NULL,
+            email_subject       TEXT,
+            email_from          TEXT,
+            email_received_at   TEXT,
+            filename            TEXT NOT NULL,
+            -- filed_path first, unlike `receipts` and `statements`, so no two
+            -- adjacent lines match either of theirs: tests/test_schema_drift.py
+            -- anchors on a column and its neighbour and needs each pair once.
+            -- Found by that test on 2026-11-27, twice.
+            filed_path          TEXT,
+            file_path           TEXT NOT NULL,
+            file_hash           TEXT NOT NULL,
+            needs_review        INTEGER NOT NULL,
+            review_reasons      TEXT NOT NULL,
+            created_at          TEXT NOT NULL,
+            updated_at          TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_attachments_file_hash
+            ON attachments(client_id, file_hash);
+
+        -- Step 10br. What the classification call said about each document,
+        -- receipts included, and every change of kind. APPEND-ONLY, never
+        -- updated and never deleted. On resolution_events' pattern, and with no
+        -- foreign key for its reason: the row matters most when the thing it
+        -- describes has moved.
+        --
+        -- document_id is the receipt, statement or attachment id. act is
+        -- `classified`, `recorded` or `kind_changed`. detail_json carries what
+        -- the act needs: on `classified` the kind, the platform, the model's
+        -- reply and the token counts, which is where the cost per document is
+        -- read from; on `recorded` the whole record as it arrived, so an App
+        -- Statement's email details survive in a `statements` row that has no
+        -- column for them; on `kind_changed` the row before and after.
+        -- requested_at is a change_kind note's resolved_at, null otherwise.
+        CREATE TABLE IF NOT EXISTS attachment_events (
+            event_id            TEXT PRIMARY KEY NOT NULL,
+            document_id         TEXT NOT NULL,
+            act                 TEXT NOT NULL,
+            detail_json         TEXT NOT NULL,
+            requested_at        TEXT,
+            recorded_at         TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_attachment_events_document
+            ON attachment_events(document_id, recorded_at);
+
         CREATE TABLE IF NOT EXISTS extractions (
             extraction_id       TEXT PRIMARY KEY,
             receipt_id          TEXT NOT NULL,

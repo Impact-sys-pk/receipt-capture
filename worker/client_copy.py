@@ -103,7 +103,7 @@ import config
 # than reaching for this one: the two would drift, and the half that drifts
 # first decides whether a second document is kept or silently lost.
 from worker.filing import unique_path, determine_tax_year, get_client_directory, \
-    normalise_supplier
+    normalise_supplier, client_subfolder
 
 logger = logging.getLogger(__name__)
 
@@ -517,8 +517,10 @@ def write_client_copy(
     **Nothing is ever overwritten on either branch**, which is 18.2b and rule 1
     of `CLAUDE.md`.
     """
-    destination_dir = (get_client_directory(client_folder_name)
-                       / config.CLIENT_RECEIPTS_FOLDER_NAME / tax_year)
+    # The firm's `receipts` template from 2026-11-29, D6. ~~get_client_directory()
+    # / config.CLIENT_RECEIPTS_FOLDER_NAME / tax_year~~
+    destination_dir = client_subfolder(client_folder_name, config.FOLDER_RECEIPTS,
+                                       tax_year=tax_year)
     destination_dir.mkdir(parents=True, exist_ok=True)
     base_name = f"{invoice_date}_{normalise_supplier(supplier)}_{gross:.2f}"
     suffix = Path(source_file).suffix
@@ -726,12 +728,17 @@ def copy_for_published_receipt(
                 client_id=client_id,
                 receipt_id=receipt_id,
                 destination=result.path,
-                # The client's own folder, one level above the IntelliBooks
-                # folder inside it, derived from the same function
+                # The client's own folder, derived from the same function
                 # `write_client_copy()` composed the destination with rather
                 # than recomposed from `config.CLIENTS_ROOT`. Two compositions
                 # of one path are two that can disagree.
-                client_folder=get_client_directory(client_folder_name).parent,
+                #
+                # ~~`get_client_directory(client_folder_name).parent`~~, "one
+                # level above the IntelliBooks folder inside it". **D5 removed
+                # that level on 2026-11-29**, so `.parent` would now be the
+                # client TOP folder and every document_path would start with
+                # the client's name. This is the client folder itself.
+                client_folder=get_client_directory(client_folder_name),
             )
         except Exception as error:
             logger.warning(

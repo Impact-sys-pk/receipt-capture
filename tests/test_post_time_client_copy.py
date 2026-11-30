@@ -155,9 +155,9 @@ def attached_note(**overrides):
 
 
 def statements_or_receipts_dir(tax_year="2025-26"):
-    return (config.CLIENTS_ROOT / "Test Client" /
-            config.CLIENT_INTELLIBOOKS_FOLDER_NAME /
-            config.CLIENT_RECEIPTS_FOLDER_NAME / tax_year)
+    # D6, 2026-11-29: the fixture's receipts template, live_paths.TEMP_CLIENT_FOLDERS.
+    return (config.CLIENTS_ROOT / "Test Client" / "Test Source" / tax_year /
+            "Receipt Copies")
 
 
 def everything_under(root: Path):
@@ -301,7 +301,12 @@ class TheNoteShapeTest(unittest.TestCase):
                           "recategorise",
                           "rule_saved", "rule_deleted",
                           # Flag F2 of step 10bu, 2026-11-14: not receipt actions.
-                          "mapping_code_changed", "mapping_deleted"))
+                          "mapping_code_changed", "mapping_deleted",
+                          # Step 10br, 2026-11-27. A change to `receipt` writes
+                          # no client folder copy itself: the receipt it makes
+                          # gets one on the firm's own trigger. A delete removes
+                          # a copy and writes none.
+                          "change_kind", "attachment_deleted"))
 
 
 class OnThePostTriggerTest(PostTimeTestCase):
@@ -318,7 +323,7 @@ class OnThePostTriggerTest(PostTimeTestCase):
 
             self.assertEqual(
                 everything_under(config.CLIENTS_ROOT),
-                ["Test Client/IntelliBooks/Receipts/2025-26/"
+                ["Test Client/Test Source/2025-26/Receipt Copies/"
                  "2026-04-01_apcoa-parking_96.00.pdf"],
                 "the Post-time message did not produce the client folder copy")
             self.assertIn(note.name, self.note_names("processed"))

@@ -266,9 +266,9 @@ class BackfeedTestCase(unittest.TestCase):
         `determine_tax_year()` produced. The settle path computes it, so the two
         legitimately differ.
         """
-        return (config.CLIENTS_ROOT / "Test Client" /
-                config.CLIENT_INTELLIBOOKS_FOLDER_NAME /
-                config.CLIENT_RECEIPTS_FOLDER_NAME / tax_year)
+        # D6, 2026-11-29: the fixture's receipts template, live_paths.TEMP_CLIENT_FOLDERS.
+        return (config.CLIENTS_ROOT / "Test Client" / "Test Source" / tax_year /
+                "Receipt Copies")
 
     def everything_under_clients(self):
         root = config.CLIENTS_ROOT
@@ -995,7 +995,7 @@ class NoteWithNoFiledPathSettlesTest(BackfeedTestCase):
 
             self.assertEqual(
                 self.everything_under_clients(),
-                ["Test Client/IntelliBooks/Receipts/2025-26/"
+                ["Test Client/Test Source/2025-26/Receipt Copies/"
                  "2026-04-01_apcoa-parking_96.00.pdf"])
             repo = Repository()
             try:
@@ -1227,7 +1227,7 @@ class NoteWithNoFiledPathSettlesTest(BackfeedTestCase):
                 repo.close()
             self.assertEqual(
                 self.everything_under_clients(),
-                ["Test Client/IntelliBooks/Receipts/2025-26/"
+                ["Test Client/Test Source/2025-26/Receipt Copies/"
                  "2025-06-04_la-bella-restaurant_27.50.pdf"])
 
     def test_a_null_amount_in_the_note_overwrites_a_figure_the_extractor_read(self):
@@ -1674,7 +1674,7 @@ class SettledDespiteFailedChecksTest(BackfeedTestCase):
 
             self.assertEqual(
                 self.everything_under_clients(),
-                ["Test Client/IntelliBooks/Receipts/2025-26/"
+                ["Test Client/Test Source/2025-26/Receipt Copies/"
                  "2026-04-01_apcoa-parking_100.00.pdf"])
             repo = Repository()
             try:

@@ -7,6 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import config
+# The platform display map and the template filler, D6, D13 and D14. One copy,
+# shared with migrate_2026_11_29_client_folders.py, which must render exactly
+# what this module would. `platform_label` is re-exported from here.
+from worker.client_folder_template import platform_label, render
 
 logger = logging.getLogger(__name__)
 
@@ -61,14 +65,33 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def get_client_directory(client_folder_name: str) -> Path:
-    """This client's folder under Clients. Sub-step 10d.14.
+    r"""This client's folder under Clients. Sub-step 10d.14.
 
     The name comes off the client record's `client_folder_name`, which is fixed
     once a folder exists, and never off `client_name`, which is display only and
     freely editable. 18.2b's narrowed freeze permits this change to the source of
     the name and permits nothing else in this function.
+
+    ~~`config.CLIENTS_ROOT / client_folder_name / config.CLIENT_INTELLIBOOKS_FOLDER_NAME`~~
+    **The client folder itself from 2026-11-29, D5 of
+    `2026-11-29_NOTE_client_folder_structure.md`.** The `IntelliBooks\` level it
+    returned is removed, and everything below the client folder now comes from
+    the firm's `client_folders` setting through `client_subfolder()`.
     """
-    return config.CLIENTS_ROOT / client_folder_name / config.CLIENT_INTELLIBOOKS_FOLDER_NAME
+    return config.CLIENTS_ROOT / client_folder_name
+
+
+def client_subfolder(client_folder_name: str, key: str, *, tax_year: str | None = None,
+                     platform: str | None = None) -> Path:
+    r"""`Clients\{client_folder_name}\` plus the firm's template for `key`. D6.
+
+    `key` is one of `config.CLIENT_FOLDER_KEYS`. Nothing is created here: the
+    writers make the folder they use, as they always have.
+    """
+    # `tax_year` is canonical, 2026-27; the firm's format names the folder, D17b.
+    segments = render(config.CLIENT_FOLDERS[key], tax_year=tax_year, platform=platform,
+                      tax_year_format=config.TAX_YEAR_FORMAT)
+    return get_client_directory(client_folder_name).joinpath(*segments)
 
 
 # file_receipt() was removed 2026-09-09 by sub-steps 10f.11 and 10f.13, under
@@ -136,16 +159,54 @@ def file_statement(
     **`unique_path()` is untouched**: two statements for one week are two
     documents and the second gets a `-2`.
     """
-    client_dir = get_client_directory(client_folder_name)
-    destination_dir = client_dir / config.CLIENT_STATEMENTS_FOLDER_NAME / tax_year / platform
+    dest_file = statement_destination(client_folder_name, tax_year, platform,
+                                      week_ending, original_extension)
+    shutil.copy2(source_file, dest_file)
+    return dest_file
+
+
+def statement_destination(client_folder_name: str, tax_year: str, platform: str,
+                          week_ending: str, original_extension: str) -> Path:
+    r"""Where `file_statement()` puts a statement, with the folder made.
+
+    Split out on 2026-11-27 by step 10br, so a kind change can MOVE a client
+    folder copy into the same place a copy would have been written, rather than
+    composing the path a second time. `App Statements\` from that step, Paul's
+    decision of 2026-10-21; `Statements\` before it.
+
+    **From 2026-11-29 the folder is the firm's `app_statements` template**, D6,
+    and the platform is written through `platform_label()` in the folder AND the
+    filename, D13 and D14: `Uber_2026-10-05.pdf` in `...\Uber\`. The stored
+    `statements.platform` stays lowercase.
+    """
+    destination_dir = client_subfolder(client_folder_name, config.FOLDER_APP_STATEMENTS,
+                                       tax_year=tax_year, platform=platform)
     destination_dir.mkdir(parents=True, exist_ok=True)
 
     ext = original_extension if original_extension.startswith(".") else f".{original_extension}"
-    base_name = f"{platform}_{week_ending}"
-    dest_file = unique_path(destination_dir, base_name, ext)
+    base_name = f"{platform_label(platform)}_{week_ending}"
+    return unique_path(destination_dir, base_name, ext)
 
-    shutil.copy2(source_file, dest_file)
-    return dest_file
+
+def attachment_destination(client_folder_name: str, kind: str,
+                           original_filename: str) -> Path:
+    r"""Where a Bank Statement or an Other Attachment is copied, folder made.
+
+    Step 10br. ~~`Clients\{client_folder_name}\IntelliBooks\Bank Statements\` or
+    `Other Attachments\`~~, **flat and under the original name**, Paul's decision
+    of 2026-11-27: nothing in stage one reads a statement's own dates, so a
+    year folder would have to guess one. `-2`, `-3` on a clash, by
+    `unique_path()`, as everywhere else in the client folder.
+
+    From 2026-11-29 the folder is the firm's `bank_statements` or
+    `other_attachments` template, D6, which may carry no token: D3 as amended
+    on 2026-11-29 says why there is no year.
+    """
+    destination_dir = client_subfolder(client_folder_name,
+                                       config.ATTACHMENT_CLIENT_FOLDERS[kind])
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    name = Path(original_filename)
+    return unique_path(destination_dir, name.stem, name.suffix)
 
 
 def file_review(

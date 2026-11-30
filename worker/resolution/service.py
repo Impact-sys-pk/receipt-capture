@@ -116,11 +116,16 @@ NOTE_ACTIONS = ("filed", "discarded", ATTACHED_ACTION, CORRECTED_ACTION,
 #: note is handed to `worker/receipt_rules.py` before that parser runs. They
 #: are here because `app.py` moves a note to `processed\` on this set alone.
 #: **Flag F2 of step 10bu adds the two mapping words**, on the same terms.
+#: **Step 10br adds `config.CHANGE_KIND_ACTION`** on the same terms: not about a
+#: receipt, handed to `worker/attachments.py` by `app.py` before this module's
+#: parser runs, and here only because `app.py` moves a note on this set alone.
 NOTE_APPLIED_OUTCOMES = ("filed", "discarded", ATTACHED_ACTION, CORRECTED_ACTION,
                          RECATEGORISE_ACTION,
                          config.RULE_SAVED_ACTION, config.RULE_DELETED_ACTION,
                          config.MAPPING_CODE_CHANGED_ACTION,
-                         config.MAPPING_DELETED_ACTION)
+                         config.MAPPING_DELETED_ACTION,
+                         config.CHANGE_KIND_ACTION,
+                         config.ATTACHMENT_DELETED_ACTION)
 
 # The note's own timestamp, which is what 12.3 step 3 keys idempotency on.
 # resolution_events has no column for it, so it lives in corrections_json, which

@@ -420,7 +420,9 @@ class TheNoteShapeTest(unittest.TestCase):
                           "recategorise",
                           "rule_saved", "rule_deleted",
                           # Flag F2 of step 10bu, 2026-11-14: not receipt actions.
-                          "mapping_code_changed", "mapping_deleted"))
+                          "mapping_code_changed", "mapping_deleted",
+                          # Step 10br, 2026-11-27: not receipt actions either.
+                          "change_kind", "attachment_deleted"))
 
     def test_it_parses_with_values_and_no_filed_path(self):
         note = parse_resolution_note(corrected_note())

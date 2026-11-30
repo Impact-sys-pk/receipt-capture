@@ -67,8 +67,8 @@ NAME = "2026-04-01_apcoa-parking_12.00"
 
 
 def receipts_dir() -> Path:
-    return (get_client_directory(FOLDER)
-            / config.CLIENT_RECEIPTS_FOLDER_NAME / YEAR)
+    # D6, 2026-11-29: the fixture's receipts template, live_paths.TEMP_CLIENT_FOLDERS.
+    return get_client_directory(FOLDER) / "Test Source" / YEAR / "Receipt Copies"
 
 
 def names() -> list[str]:
@@ -264,8 +264,7 @@ class TheNamingConventionIsUnchangedTest(CollisionCase):
         result = self.write(DOCUMENT)
         self.assertEqual(
             result.path.relative_to(config.CLIENTS_ROOT).as_posix(),
-            f"{FOLDER}/{config.CLIENT_INTELLIBOOKS_FOLDER_NAME}/"
-            f"{config.CLIENT_RECEIPTS_FOLDER_NAME}/{YEAR}/{NAME}.pdf")
+            f"{FOLDER}/Test Source/{YEAR}/Receipt Copies/{NAME}.pdf")
 
     def test_the_suffix_is_still_dash_two_and_not_something_new(self):
         self.write(DOCUMENT)

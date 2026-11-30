@@ -151,23 +151,25 @@ INTELLIBILLS_ROOT = PRACTICE_ROOT / "Intellibills"
 # anything but `Clients` needed a code change, and the folder was forced to sit
 # under the practice root when it need not sit there at all.
 
-# The parent folder inside a client folder that everything IntelliBooks owns now
-# sits under. Amendment 170, Paul's decision, 2026-09-02. Four children and no
-# more: Receipts, Statements, HMRC Summaries and Handover Pack. The pipeline only
-# writes the first two; IntelliBooks-Desktop-v3.html writes the other two.
-# A string for the same reason as the two below, and its value collides with no
-# path constant: this is Clients\{name}\IntelliBooks, not the practice root's own
-# IntelliBooks folder, which amendment 72 emptied and test_path_layout.py guards.
-CLIENT_INTELLIBOOKS_FOLDER_NAME = "IntelliBooks"
-
-# The two subfolders the pipeline writes inside a client folder, named here rather
-# than repeated as literals in worker/filing.py. Strings, not Paths: they are single
-# name segments joined onto a client directory, and every Path in this module is an
-# absolute location, which tests/test_path_layout.py relies on when it sweeps
-# vars(config) for Path instances. No underscore and no prefix on either value,
-# because IntelliBooks-Desktop-v3.html reads and writes the same two folders.
-CLIENT_RECEIPTS_FOLDER_NAME = "Receipts"
-CLIENT_STATEMENTS_FOLDER_NAME = "Statements"
+# ~~CLIENT_INTELLIBOOKS_FOLDER_NAME = "IntelliBooks"~~,
+# ~~CLIENT_RECEIPTS_FOLDER_NAME = "Receipts"~~,
+# ~~CLIENT_APP_STATEMENTS_FOLDER_NAME = "App Statements"~~,
+# ~~CLIENT_STATEMENTS_FOLDER_NAME_BEFORE_10BR = "Statements"~~,
+# ~~CLIENT_BANK_STATEMENTS_FOLDER_NAME = "Bank Statements"~~ and
+# ~~CLIENT_OTHER_ATTACHMENTS_FOLDER_NAME = "Other Attachments"~~ **were here and
+# are DELETED, 2026-11-29**, decisions D5 and D6 of
+# `2026-11-29_NOTE_client_folder_structure.md`.
+#
+# D5 removes the client `IntelliBooks\` parent: it was named after IntelliBooks
+# and held `Receipts\`, which Intellibills writes. D6 moves every folder inside a
+# client folder into the firm setting `client_folders` in firms.json, read by
+# `_client_folders()` below, because IntelliBooks-Desktop-v3.html holds the same
+# names as bare literals and a constant here could not stop the two drifting.
+#
+# **Deleted rather than left unused.** A folder-name constant nothing reads is one
+# import away from being a second source of the name again, which is the drift D6
+# exists to end. The old values survive in exactly one place,
+# `migrate_2026_11_29_client_folders.py`, which has to know where things were.
 
 # The per-client delivery log, one file per client inside IntelliBooks' own
 # folder: IntelliBooks\Delivery\{client_id}.log. Step 10az, amendment 456.
@@ -879,6 +881,116 @@ BANK_ATTACHMENT_STATUS = "bank_attachment"
 # `discarded` stopped blocking a resend on his decision of 2026-09-10.
 HASH_DUPLICATE_STATUSES = ("ok", BANK_ATTACHMENT_STATUS)
 
+# ---------------------------------------------------------------------------
+# Step 10br: Attachments, stage one. Paul's decisions of 2026-10-21, 2026-11-26
+# and 2026-11-27.
+#
+# **Attachments means App Statements, Bank Statements and Other Attachments
+# together**, Paul's definition, and never the third on its own.
+# ---------------------------------------------------------------------------
+
+# The four things the classification call can say a document is. The receipt is
+# one of them and takes the existing path unchanged; the other three are the
+# Attachments. These words travel in the published item and in the change_kind
+# note, so they are part of the contract with IntelliBooks Desktop.
+KIND_RECEIPT = "receipt"
+KIND_APP_STATEMENT = "app_statement"
+KIND_BANK_STATEMENT = "bank_statement"
+KIND_OTHER_ATTACHMENT = "other_attachment"
+ATTACHMENT_KINDS = (KIND_APP_STATEMENT, KIND_BANK_STATEMENT, KIND_OTHER_ATTACHMENT)
+DOCUMENT_KINDS = (KIND_RECEIPT,) + ATTACHMENT_KINDS
+
+# The platforms an App Statement can come from. The values the capture app's
+# sidecar already writes into statements.platform.
+APP_STATEMENT_PLATFORMS = ("uber", "bolt", "freenow")
+
+# ---------------------------------------------------------------------------
+# The client_folders firm setting. D6 of
+# `2026-11-29_NOTE_client_folder_structure.md`, Paul's decision of 2026-11-29.
+#
+# The keys, the tokens, the platform display map and the rules for a value live
+# in `worker/client_folder_template.py`, which imports nothing from this
+# repository, so `migrate_2026_11_29_client_folders.py` can read a firms.json
+# this module would refuse. They are named here as well so that every other
+# module keeps reading them off `config`.
+# ---------------------------------------------------------------------------
+from worker.client_folder_template import (  # noqa: E402
+    CLIENT_FOLDER_KEYS,
+    CLIENT_FOLDER_TOKEN_RULES,
+    CLIENT_FOLDER_TOKENS,
+    FOLDER_APP_STATEMENTS,
+    FOLDER_BANK_STATEMENTS,
+    FOLDER_CAPTURE_REPORTS,
+    FOLDER_HANDOVER_PACK,
+    FOLDER_HMRC_SUMMARIES,
+    FOLDER_OTHER_ATTACHMENTS,
+    FOLDER_RECEIPTS,
+    PIPELINE_OWNED_CLIENT_FOLDERS,
+    PLATFORM_LABELS,
+    TOKEN_PACK_DATE,
+    TOKEN_PLATFORM,
+    TOKEN_TAX_YEAR,
+    TAX_YEAR_FORMAT_FIELD,
+    TAX_YEAR_FORMATS,
+    parse_block as _parse_client_folders_block,
+    parse_tax_year_format as _parse_tax_year_format,
+)
+
+# The fifth key `IntelliBooks-Desktop-v3.html` and this module both have to know,
+# held for CLIENT_TOP_FOLDER_FIELD's reason.
+CLIENT_FOLDERS_FIELD = "client_folders"
+
+# The client_folders key each Attachment kind is copied into.
+ATTACHMENT_CLIENT_FOLDERS = {
+    KIND_APP_STATEMENT: FOLDER_APP_STATEMENTS,
+    KIND_BANK_STATEMENT: FOLDER_BANK_STATEMENTS,
+    KIND_OTHER_ATTACHMENT: FOLDER_OTHER_ATTACHMENTS,
+}
+
+# Where an Attachment item is published: a subfolder of the exchange folder,
+# Intellibills\Incoming\Attachments\. Paul's answer of 2026-11-26 to question 4.
+# IntelliBooks Desktop's inboxItems() takes only top-level .json files, so
+# today's Desktop does not take an Attachment item in as a receipt. A name
+# composed at call time onto INTELLIBOOKS_PUBLISH_DIR rather than a Path
+# constant, for DELIVERY_FOLDER_NAME's reason: it inherits that constant's test
+# redirect with nothing to add to any list.
+ATTACHMENTS_EXCHANGE_FOLDER_NAME = "Attachments"
+# The publish_events destination for an Attachment item, so its outcome is
+# recorded the way a receipt's is, and the recovery sweep can find the ones that
+# never landed.
+ATTACHMENTS_DESTINATION = "intellibooks_attachments"
+
+# The resolution note IntelliBooks Desktop writes to change a document's kind.
+# Paul's answer of 2026-11-26 to question 7. Not about a receipt, so app.py hands
+# it to worker/attachments.py before the receipt note parser runs.
+CHANGE_KIND_ACTION = "change_kind"
+# Delete on the Documents tab. Paul's decision of 2026-11-27: the Attachment's
+# database row and its client folder copy go, and the archive copy stays, never
+# moved or deleted. The same route as change_kind. Spelt as the other two
+# deletions Desktop sends are, `rule_deleted` and `mapping_deleted`.
+ATTACHMENT_DELETED_ACTION = "attachment_deleted"
+
+# A receipts row whose document turned out not to be a receipt, and now lives
+# as an Attachment under the same id. Paul's decision of 2026-11-27. A ninth
+# receipts.status value, written only by the automatic retry when the classifier
+# it now runs first says the document is not a receipt. It is in neither
+# REVIEW_STATUSES in app.py nor find_failed_by_version()'s selection, so the
+# document is never extracted as a receipt again.
+RECLASSIFIED_STATUS = "reclassified"
+
+# The classification call. Claude Haiku 4.5, Paul's decision sixteen of
+# 2026-10-21, and the same model id classify_attachment() uses in the WhatsApp
+# router, read 2026-11-27.
+CLASSIFIER_MODEL = "claude-haiku-4-5-20251001"
+
+# **Optional, and absence is not a refusal at start.** Paul's decision of
+# 2026-11-27: with no key, every arriving document waits where it is, the email
+# in INBOX and the file in the Receipt Inbox, and pipeline-status.json's
+# last_error says how many are waiting and why. Nothing reaches the receipt
+# extractor unclassified. A start-up refusal would stop the back-feed and the
+# publishing as well, which have nothing to do with the classifier.
+ANTHROPIC_API_KEY = (os.environ.get("ANTHROPIC_API_KEY") or "").strip() or None
+
 
 def _is_single_folder_name(value: str) -> bool:
     """True when `value` names one folder and cannot escape its parent.
@@ -1028,6 +1140,43 @@ def _client_copy_trigger(firms: dict) -> str:
     return value
 
 
+def _client_folders(firms: dict) -> dict:
+    r"""The folders inside a client folder, off the firm record. D6, 2026-11-29.
+
+    `{key: (segment, ...)}` for every key in `CLIENT_FOLDER_KEYS`, each a path
+    relative to `Clients\{client_folder_name}\` that may carry tokens.
+    `worker.filing.client_subfolder()` fills them. The rules for a value are
+    `worker/client_folder_template.py`'s, so the migration reads them too.
+
+    **No default and no fallback**, which is `_client_top_folder()`'s rule and
+    its reasoning word for word: a default here would put the folder names back
+    into this module, which is what D6 exists to take out of it. **What it costs
+    is stated rather than discovered: a firms.json with no client_folders will
+    not start the pipeline.** The block is written by the Firm Settings card in
+    IntelliBooks Desktop, or by hand until that card carries it. This module
+    never writes it.
+
+    The record is taken because there is exactly one, never because it is named.
+    Local multi-firm is not built, amendment 117.
+    """
+    where = (f"Set it on the Firm Settings page in IntelliBooks Desktop, which "
+             f"writes {FIRMS_JSON}, or by hand in that file until the page "
+             f"carries it.")
+    if not firms:
+        raise RuntimeError(
+            f"{FIRMS_JSON} names no firm, so {CLIENT_FOLDERS_FIELD} cannot be "
+            f"read and there is no default for it. {where}")
+    if len(firms) > 1:
+        raise RuntimeError(
+            f"{FIRMS_JSON} names {len(firms)} firms, {', '.join(sorted(firms))}, "
+            f"and one pipeline serves one firm, so which {CLIENT_FOLDERS_FIELD} "
+            f"to use cannot be decided here. Local multi-firm is not built: see "
+            f"amendment 117. Leave one firm in the file.")
+    firm_id, firm = next(iter(firms.items()))
+    return _parse_client_folders_block(firm.get(CLIENT_FOLDERS_FIELD), firm_id,
+                                       CLIENT_FOLDERS_FIELD, FIRMS_JSON, where)
+
+
 def _classifier_enabled(firms) -> bool:
     r"""Whether layer 5 runs for this firm. Step 10p part three, amendment 340.
 
@@ -1157,6 +1306,23 @@ INTELLIBOOKS_PUBLISH_DIR = INTELLIBILLS_ROOT / _publish_destination(FIRMS)
 # sub-step 10f.12. Read here rather than at each use, so a bad value stops the
 # pipeline at import instead of being met one receipt at a time.
 CLIENT_COPY_TRIGGER = _client_copy_trigger(FIRMS)
+
+# The folders inside a client folder, D6. Read here for CLIENT_COPY_TRIGGER's
+# reason: a bad value stops the pipeline at import rather than one document at a
+# time. Whether the stored paths still match it is a second question, asked by
+# worker/client_folders_guard.py when the pipeline starts.
+CLIENT_FOLDERS = _client_folders(FIRMS)
+
+# How {tax_year} is written as a folder name, D17b of
+# 2026-11-29_NOTE_client_folder_structure.md, Paul's decision of 2026-11-29.
+# `short`, `long` or `ye`; absent is `short`, which is what every folder holds
+# today. The folder name only: determine_tax_year() keeps returning 2026-27.
+# Pipeline-owned under D6's guard, so worker/client_folders_guard.py records it.
+# _client_folders() above has already refused an empty or ambiguous registry,
+# so the one record is taken here without saying that again.
+TAX_YEAR_FORMAT = _parse_tax_year_format(
+    next(iter(FIRMS.values())).get(TAX_YEAR_FORMAT_FIELD),
+    f"{TAX_YEAR_FORMAT_FIELD} on the firm record in {FIRMS_JSON}")
 
 # Whether layer 5 runs, per firm. Step 10p part three. Read here rather than at
 # the construction site, so a bad value stops the pipeline at import instead of

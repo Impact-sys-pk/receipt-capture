@@ -47,6 +47,8 @@ from worker.filing import (
     make_enriched_sidecar,
 )
 from worker.publish import extra_for, publish_receipt
+from worker import attachments, classification, client_folders_guard
+from worker.classification import ClassifierUnavailable
 from worker.storage.store import compute_hash, is_supported, save_file, save_inbox_file
 from worker.validation.rules import validate
 
@@ -149,11 +151,23 @@ REVIEW_STATUSES = ("needs_review", "possible_duplicate")
 # that path does not call process_extraction_result() and so never runs the
 # semantic duplicate check. It is in the table because the ranking is a decision
 # about outcomes rather than about which path can currently produce them.
+#
+# **`attachment` is step 10br's**, Paul's answer of 2026-11-26 to question 5:
+# one folder for an email whose documents are Attachments, not one per kind,
+# because a mail folder is per email and an email can hold several kinds. It
+# ranks just above `ok`, so an email holding a receipt and a Bank Statement
+# goes to INBOX.Attachments. **An Attachment marked for review is
+# `needs_review`**, his answer the same day, and ranks there.
+#
+# **INBOX.Attachments did not exist on capture@ on 2026-11-27**, read with a
+# folder listing. A move to a folder that is not there fails, is counted in
+# `email_moves_failed`, and leaves the email in INBOX.
 EMAIL_OUTCOME_FOLDERS = (
     ("unsupported", "INBOX.Unsupported Files"),
     ("failed", "INBOX.Failed Processing"),
     ("needs_review", "INBOX.Needs Review"),
     ("possible_duplicate", "INBOX.Possible Duplicate"),
+    ("attachment", "INBOX.Attachments"),
     ("ok", "INBOX.Processed Receipts"),
     ("duplicate", "INBOX.Duplicates"),
 )
@@ -329,6 +343,140 @@ def _review_key(client_id: str | None) -> str:
     folder a person can be pointed at.
     """
     return client_id or config.UNKNOWN_CLIENT_ID
+
+
+def _classify_email_documents(repo, classifier, client_id, message_id, items,
+                              check_message_duplicate=True, check_supported=True):
+    """Classify every document of one email before anything of it is written.
+
+    Step 10br. Returns `{attachment id: (document id, Classification)}` for
+    each document the loop below will create, or **None when the classifier
+    could not answer, and then the whole email waits in INBOX** untouched.
+    Paul's decision of 2026-11-27: nothing goes to the receipt extractor
+    unclassified.
+
+    **Why the whole email and not the documents it could not classify.** The
+    email moves once, on the worst outcome of all its documents. Half an email
+    processed would leave it in INBOX to be offered again, and on that second
+    poll its finished documents read as duplicates, so it would be ranked on
+    the duplicates and filed in the wrong folder.
+
+    `items` is `(attachment id, filename, bytes)`. The checks are the loop's
+    own, in the loop's order, and read-only, so a document skipped here is
+    skipped there for the same reason. **Nothing here writes**: no event, no
+    row, no log line a waiting email would repeat on every poll. The two
+    switches are off for the embedded-image loop, which checks neither.
+    """
+    candidates = []
+    for att_id, filename, data in items:
+        if check_supported and not is_supported(filename):
+            continue
+        if check_message_duplicate and repo.is_duplicate(message_id, att_id):
+            continue
+        file_hash = compute_hash(data)
+        # The shape the other three call sites use, an assignment and then the
+        # `if` that acts on it, which tests/test_step10f_duplicates.py holds.
+        blocker = repo.find_blocker_by_hash(file_hash, client_id)
+        if blocker:
+            continue
+        if repo.find_document_by_hash(file_hash, client_id):
+            continue
+        candidates.append((att_id, filename, data))
+
+    plans = {}
+    for att_id, filename, data in candidates:
+        try:
+            plans[att_id] = (str(uuid.uuid4()), classifier.classify(data, filename))
+        except ClassifierUnavailable:
+            classifier.wait(len(candidates))
+            return None
+    return plans
+
+
+def _record_email_attachment(repo, stats, run_id, *, document_id, result, client_id,
+                             firm_id, message_id, att_id, filename, file_data,
+                             file_hash, subject, email_from, received_at):
+    """Archive and record one emailed Attachment. Returns its mail outcome."""
+    file_path = save_file(document_id, client_id, filename, file_data)
+    recorded = attachments.record_attachment(
+        repo, document_id=document_id, kind=result.kind, client_id=client_id,
+        firm_id=firm_id, source=EMAIL_SOURCE, message_id=message_id,
+        filename=filename, file_hash=file_hash, file_path=file_path,
+        email_subject=subject, email_from=email_from,
+        email_received_at=_iso_utc(received_at), platform=result.platform,
+        review_reasons=result.review_reasons)
+    _log_receipt(document_id, message_id, filename, "attachment_recorded",
+                 firm_id=firm_id, run_id=run_id)
+    repo.mark_processed(message_id, att_id, file_hash, document_id, firm_id)
+    stats["attachments_recorded"] += 1
+    if recorded.marked_for_review:
+        stats["review_flags_issued"] += 1
+    return recorded.outcome
+
+
+def _classifier_waiting_message(classifier) -> str | None:
+    """What `pipeline-status.json`'s `last_error` and `run.log` say when
+    documents are waiting for the classifier. Paul's decision of 2026-11-27."""
+    if classifier is None or not classifier.waiting:
+        return None
+    return (f"classifier unavailable: {classifier.waiting} document(s) waiting to "
+            f"be classified, left where they arrived. {classifier.unavailable}")
+
+
+def _change_to_receipt(repo, engine, extractor, stats, run_id, pipeline_version):
+    """The callable a `change_kind` note to `receipt` runs. Step 10br.
+
+    Paul's decision of 2026-11-27: an Attachment the classifier wrongly called
+    one can be made a receipt. **The archived document becomes a `receipts`
+    row under the same id and is extracted on this poll**, one OpenAI call,
+    through the shared pipeline, which publishes it to the Receipts tab.
+    """
+    def to_receipt(record, parsed):
+        document_id = record["attachment_id"]
+        file_path = Path(record["file_path"])
+        if extractor is None:
+            raise attachments.ChangeKindError("no extractor to read it as a receipt")
+        if repo.get_receipt(document_id) is None:
+            repo.save_receipt(
+                receipt_id=document_id, message_id=record["message_id"],
+                email_subject=record.get("email_subject"),
+                email_from=record.get("email_from"),
+                email_received_at=record.get("email_received_at"),
+                filename=record["filename"], file_path=file_path,
+                file_hash=record["file_hash"], firm_id=record["firm_id"],
+                client_id=record["client_id"], source=record["source"])
+        removed = attachments.remove_attachment_client_copy(record)
+        repo.remove_document_row(record["table"], document_id, {
+            "before": record, "kind": config.KIND_RECEIPT,
+            "client_copy_deleted": removed}, parsed.resolved_at)
+        attachments.publish_receipt_moved(repo, record)
+        arguments = dict(
+            receipt_id=document_id, file_path=file_path, filename=record["filename"],
+            firm_id=record["firm_id"], client_id=record["client_id"],
+            source=record["source"], message_id=record["message_id"],
+            attachment_id=None, file_hash=None, asserted_values=None, repo=repo,
+            categorisation_engine=engine, stats=stats, run_id=run_id,
+            pipeline_version=pipeline_version)
+        try:
+            extraction = extract_with_transient_retry(extractor, file_path, record["filename"])
+            status, _filed = process_extraction_result(extraction=extraction, **arguments)
+        except Exception as exc:
+            if repo.get_extraction_for_receipt(document_id) is not None:
+                # F3's rule: the row written before the raise is the record of
+                # the attempt, and the kind change itself has happened.
+                logger.error(f"error after {document_id}'s extraction row was "
+                             f"written: {exc}", exc_info=True)
+                return attachments.ChangeKindOutcome(
+                    config.CHANGE_KIND_ACTION, document_id,
+                    f"Changed to a receipt, read as "
+                    f"{repo.get_receipt(document_id)['status']}; an error followed: {exc}")
+            failed, note = raised_extraction(exc, extractor.name)
+            status, _filed = process_extraction_result(
+                extraction=failed, raised_note=note, **arguments)
+        return attachments.ChangeKindOutcome(
+            config.CHANGE_KIND_ACTION, document_id,
+            f"Changed to a receipt and read as {status}.")
+    return to_receipt
 
 
 def _iso_utc(value) -> str | None:
@@ -553,7 +701,8 @@ def _move_note(note_path: Path, directory_name: str, error_text: str | None = No
 
 
 def _consume_resolution_notes(
-    repo: Repository, categorisation_engine: CategorisationEngine, stats: dict[str, int]
+    repo: Repository, categorisation_engine: CategorisationEngine, stats: dict[str, int],
+    extractor=None, run_id: str | None = None, pipeline_version: str | None = None,
 ) -> None:
     """Apply the resolution notes IntelliBooks Desktop has written. Design document 12.3.
 
@@ -594,7 +743,21 @@ def _consume_resolution_notes(
             _move_note(note_path, NOTE_FAILED_DIRNAME, f"could not read this note: {exc}\n")
             continue
 
-        outcome = apply_resolution_note(repo, categorisation_engine, payload)
+        if attachments.is_change_kind_note(payload):
+            # Step 10br, Paul's answer of 2026-11-26 to question 7. Not about a
+            # receipt, so handed over before the receipt parser, as a rule note
+            # is. Here rather than inside apply_resolution_note() because a
+            # change to `receipt` extracts, and this is where the extractor is.
+            outcome = attachments.apply_change_kind_note(
+                repo, payload, to_receipt=_change_to_receipt(
+                    repo, categorisation_engine, extractor, stats, run_id,
+                    pipeline_version))
+        elif attachments.is_delete_note(payload):
+            # Delete on the Documents tab, Paul's decision of 2026-11-27, by
+            # the same route.
+            outcome = attachments.apply_delete_note(repo, payload)
+        else:
+            outcome = apply_resolution_note(repo, categorisation_engine, payload)
 
         if outcome.outcome in NOTE_APPLIED_OUTCOMES:
             logger.info(
@@ -1377,7 +1540,7 @@ def release_lock() -> None:
         logger.error(f"Unable to remove the pipeline lock: {exc}")
 
 
-def _retry_failed_receipts(repo: Repository, extractor, categorisation_engine, stats: dict, run_id: str, pipeline_version: str) -> None:
+def _retry_failed_receipts(repo: Repository, extractor, categorisation_engine, stats: dict, run_id: str, pipeline_version: str, classifier=None) -> None:
     """Part 1: Auto-retry receipts with failed/needs_review status and older pipeline_version.
 
     Finds receipts that might succeed with the current code, retries them exactly once per version change.
@@ -1397,6 +1560,8 @@ def _retry_failed_receipts(repo: Repository, extractor, categorisation_engine, s
     failed = repo.find_failed_by_version(pipeline_version, stale_lock_cutoff)
     if not failed:
         return
+    if classifier is None:
+        classifier = classification.PollClassifier(classification.get_classifier())
 
     logger.info(f"retrying {len(failed)} receipt(s) with older pipeline_version")
 
@@ -1460,6 +1625,28 @@ def _retry_failed_receipts(repo: Repository, extractor, categorisation_engine, s
                     pipeline_version=pipeline_version,
                     update_status=False,
                 )
+                continue
+
+            # Step 10br, Paul's answer of 2026-11-26: the automatic retry runs
+            # the classifier first, so an older non-receipt recorded as a failed
+            # receipt becomes an Attachment and is never extracted as a receipt
+            # again. **"First" is read as before the extractor, and after the
+            # two skips above**, deliberately: the declined-reply skip writes
+            # nothing and is selected on every poll, so classifying ahead of it
+            # would be a paid call every five minutes for each such receipt, and
+            # the seven-day check ends the retrying of the rest.
+            try:
+                result = classifier.classify(file_path.read_bytes(), receipt['filename'])
+            except ClassifierUnavailable:
+                # Nothing written: the receipt waits, selected again next poll.
+                classifier.wait()
+                continue
+            attachments.record_classification(repo, receipt_id, result, receipt['filename'])
+            if not result.is_receipt:
+                logger.info(f"auto-retry: {receipt_id} is not a receipt but "
+                            f"{result.kind}; recording it as an Attachment")
+                attachments.reclassify_failed_receipt(repo, repo.get_receipt(receipt_id), result)
+                stats['auto_retry_reclassified'] = stats.get('auto_retry_reclassified', 0) + 1
                 continue
 
             # Re-extract with transient retry
@@ -1609,7 +1796,19 @@ def process_once():
         # rather than omitting the field and leaving a reader to guess whether
         # the count was nought or the code too old to have one.
         "email_moves_failed": 0,
+        # Step 10br, stated for the reason every key above is. Attachments
+        # recorded on arrival; older failed receipts the retry found were not
+        # receipts; documents left where they arrived because the classifier
+        # could not answer; and the classifier's calls and tokens this poll,
+        # which is the running cost.
+        "attachments_recorded": 0,
+        "auto_retry_reclassified": 0,
+        "documents_waiting": 0,
+        "classifier_calls": 0,
+        "classifier_input_tokens": 0,
+        "classifier_output_tokens": 0,
     }
+    classifier = None
 
     try:
         # 10d.35. Before anything reads the registry. A client registered while
@@ -1637,6 +1836,10 @@ def process_once():
             # met one receipt at a time. Absent means off.
             enable_ai_fallback=config.CLASSIFIER_ENABLED,
         )
+        # Step 10br. One per poll, so an outage costs one set of retries per
+        # poll and every document behind it waits at once. Not the layer-5
+        # classifier above, which chooses an account and is a separate thing.
+        classifier = classification.PollClassifier(classification.get_classifier())
 
         # Sub-step 10f.38, and it runs before the back-feed deliberately. A
         # document attached to a bank line and then posted between two polls
@@ -1650,7 +1853,8 @@ def process_once():
         # pass, so a receipt a human resolved in IntelliBooks Desktop is never
         # re-extracted in the same cycle it was resolved. Reordering these two lines
         # costs an OpenAI call per resolved receipt and overwrites the decision.
-        _consume_resolution_notes(repo, engine, stats)
+        _consume_resolution_notes(repo, engine, stats, extractor=extractor,
+                                  run_id=run_id, pipeline_version=pipeline_version)
 
         # Sub-step 10bs.10, amendment 554. Each client's taught supplier
         # mappings, published for IntelliBooks Desktop. Straight after the notes,
@@ -1663,13 +1867,23 @@ def process_once():
         receipt_rules.publish_all(repo)
 
         # Part 1: Auto-retry failed receipts with older pipeline_version
-        _retry_failed_receipts(repo, extractor, engine, stats, run_id, pipeline_version)
+        _retry_failed_receipts(repo, extractor, engine, stats, run_id, pipeline_version,
+                               classifier=classifier)
 
         _publish_unpublished_receipts(repo, engine, stats)
         # Immediately after, so the two recovery clauses read together here and
         # in run.log. A receipt this poll publishes gets its copy in the clause
         # above; this one is for the copies that failed on an earlier poll.
         _copy_missing_client_copies(repo)
+        # Step 10br. Every App Statement and Attachment with no landed item, a
+        # failure on an earlier poll or a statement filed before this step,
+        # which reached no screen. Its own guard, for the ledger check's
+        # reason: a fault here must not abandon the intake below.
+        try:
+            attachments.publish_missing(repo)
+        except Exception as publish_exc:
+            logger.error(f"publishing missing Attachments failed: {publish_exc}",
+                         exc_info=True)
 
         intake_records = scan_inbox()
         logger.info(f"capture inbox files found: {len(intake_records)}")
@@ -1726,6 +1940,19 @@ def process_once():
                     _move_email(uid, "INBOX.Unknown Sender", stats)
                     continue
 
+                # Step 10br. Every image classified before any is written; None
+                # means the classifier could not answer and the email waits in
+                # INBOX, Paul's decision of 2026-11-27.
+                plans = _classify_email_documents(
+                    repo, classifier, client_id, message_id,
+                    [(img["id"], img["name"], base64.b64decode(img.get("contentBytes", "")))
+                     for img in embedded_images],
+                    check_message_duplicate=False, check_supported=False)
+                if plans is None:
+                    logger.error(f"email {message_id} waits in INBOX: the classifier "
+                                 f"could not answer")
+                    continue
+
                 # Process embedded images like normal attachments
                 # One email can carry several, with different outcomes. The worst
                 # wins, and _worst_outcome_folder() below is where that is decided.
@@ -1776,7 +2003,35 @@ def process_once():
                         email_outcomes.append("duplicate")
                         continue
 
-                    receipt_id = str(uuid.uuid4())
+                    # Step 10br. The same bytes already an App Statement or an
+                    # Attachment for this client: one row, Paul's decision.
+                    existing_document = repo.find_document_by_hash(file_hash, client_id)
+                    if existing_document:
+                        logger.info(f"hash duplicate of document {existing_document}, "
+                                    f"skipping embedded image {filename}")
+                        stats["duplicates_skipped"] += 1
+                        _log_receipt(
+                            str(uuid.uuid4()), message_id, filename, "duplicate_skipped",
+                            firm_id=firm_id, duplicate_of=existing_document,
+                            duplicate_reason="file_hash_match", run_id=run_id)
+                        repo.mark_processed(message_id, att_id, file_hash,
+                                            existing_document, firm_id)
+                        email_outcomes.append("duplicate")
+                        continue
+
+                    document_id, result = plans[att_id]
+                    attachments.record_classification(repo, document_id, result, filename)
+                    if not result.is_receipt:
+                        email_outcomes.append(_record_email_attachment(
+                            repo, stats, run_id, document_id=document_id, result=result,
+                            client_id=client_id, firm_id=firm_id, message_id=message_id,
+                            att_id=att_id, filename=filename, file_data=file_data,
+                            file_hash=file_hash, subject=email_msg.get("subject", ""),
+                            email_from=email_from,
+                            received_at=email_msg.get("receivedDateTime")))
+                        continue
+
+                    receipt_id = document_id
                     file_path = save_file(receipt_id, client_id, filename, file_data)
                     stats["receipts_created"] += 1
 
@@ -1983,7 +2238,9 @@ def process_once():
                 # save_statement(), so an unresolved statement now goes to Review
                 # rather than being taken for some other client's duplicate.
                 statement_client_id = intake.client_id or config.UNKNOWN_CLIENT_ID
-                if repo.find_statement_by_hash(intake.file_hash, statement_client_id):
+                # Step 10br: both tables, `statements` and `attachments`, since
+                # one document id lives in one or the other.
+                if repo.find_document_by_hash(intake.file_hash, statement_client_id):
                     logger.info(
                         f"capture duplicate statement by hash, moving inbox pair to "
                         f"{INBOX_PROCESSED_DIRNAME}: {intake.filename}")
@@ -2028,61 +2285,44 @@ def process_once():
                 # neither file is left. `tests/test_statement_inbox_pair.py`
                 # counts the calls rather than looking at the folder.
                 try:
-                    statement_folder_name = _client_folder_name(intake.client_id)
-                    if not statement_folder_name:
-                        # 10d.11 and 10d.18. No sidecar, or a client the registry does
-                        # not hold, means no client, so nothing is filed into Clients.
-                        logger.warning(f"statement with no resolvable client, routing to review: {intake.filename}")
-                        file_review(intake.source_path, _review_key(intake.client_id), intake.filename,
-                                    "unresolved_client", ["no client_id could be resolved for this file"],
-                                    intake.sidecar or {})
-                        stats["review_flags_issued"] += 1
-                        continue
-
-                    if not intake.statement_metadata.get("platform") or not intake.statement_metadata.get("week_ending"):
-                        logger.warning(f"statement missing metadata, routing to review: {intake.filename}")
-                        file_review(intake.source_path, _review_key(intake.client_id), intake.filename, "missing_statement_metadata", ["missing platform or week_ending"], intake.sidecar or {})
-                        stats["review_flags_issued"] += 1
-                        continue
-
+                    # Step 10br. ~~Two branches above this point copied the
+                    # document into Intellibills\Review\ and nothing else: one
+                    # for a client that could not be resolved, one for a
+                    # sidecar with no platform or no week ending.~~ **Review is
+                    # read by nothing on screen**, so those statements were
+                    # invisible. Paul's answers: an App Statement missing its
+                    # platform or week ending goes in the new table marked for
+                    # review (2026-10-21), and one with no resolvable client is
+                    # recorded under UNKNOWN and marked for review, "the same as
+                    # a receipt" and "never written only to Review" (2026-11-26).
+                    # Both are now `record_attachment()`'s, which also files a
+                    # complete one exactly as this branch did and publishes all
+                    # three into Intellibills\Incoming\Attachments\.
+                    #
+                    # **The sidecar's own platform is trusted as it comes**, as
+                    # it always was: the capture app chose it on screen.
+                    #
+                    # 10d.55 and 10d.56 hold unchanged: the archive copy is made
+                    # first, and the client folder copy is made from it.
                     statement_id = str(uuid.uuid4())
-                    tax_year = determine_tax_year(intake.statement_metadata["week_ending"])
-                    # 10d.55, Paul's decision of 2026-09-02. The statement gets its own
-                    # copy in the document store BEFORE it is filed, the way the receipt
-                    # branch below already does. Until now this branch never called into
-                    # worker/storage/store.py at all, so the copy in the client folder was
-                    # the only copy and a statement could not be reconstructed where a
-                    # receipt could.
-                    store_path = save_inbox_file(statement_id, intake.client_id, intake.source_path)
-                    # One path back, and no sidecar payload. Paul's decision of
-                    # 2026-09-10: the copy in the client folder is the document
-                    # alone, per 18.2b, so the dict that used to be built here
-                    # existed only to be written into a file nothing read.
-                    # `sidecar_path` was unpacked at this one call site and never
-                    # used. See `file_statement()`.
-                    dest_path = file_statement(
-                        intake.source_path,
-                        statement_folder_name,
-                        tax_year,
-                        intake.statement_metadata["platform"],
-                        intake.statement_metadata["week_ending"],
-                        intake.source_path.suffix,
-                    )
-                    repo.save_statement(
-                        statement_id=statement_id,
-                        client_id=intake.client_id,
-                        platform=intake.statement_metadata["platform"],
-                        week_ending=intake.statement_metadata["week_ending"],
+                    store_path = save_inbox_file(statement_id, statement_client_id,
+                                                 intake.source_path)
+                    recorded = attachments.record_attachment(
+                        repo, document_id=statement_id, kind=config.KIND_APP_STATEMENT,
+                        client_id=statement_client_id,
+                        firm_id=intake.firm_id or config.UNATTRIBUTED_FIRM_ID,
                         source=intake.source,
-                        file_hash=intake.file_hash,
-                        # 10d.56. file_path is the document store copy and filed_path is
-                        # the client folder copy, which is what both names mean on
-                        # `receipts`. file_path used to hold the client folder path.
+                        message_id=f"{intake.source}:{intake.original_name}",
+                        filename=intake.filename, file_hash=intake.file_hash,
                         file_path=store_path,
-                        filed_path=dest_path,
-                    )
-                    logger.info(f"statement filed: {statement_id} {dest_path}")
-                    stats["receipts_created"] += 1
+                        email_received_at=_iso_utc_from_mtime(intake.source_path),
+                        platform=intake.statement_metadata.get("platform") or None,
+                        week_ending=intake.statement_metadata.get("week_ending") or None)
+                    if recorded.marked_for_review:
+                        logger.warning(f"App Statement marked for review: {intake.filename}")
+                        stats["review_flags_issued"] += 1
+                    else:
+                        stats["receipts_created"] += 1
                     continue
                 finally:
                     # Every exit, an exception included, which is the same
@@ -2141,7 +2381,60 @@ def process_once():
                     f"capture hash matches {earlier} but nothing that blocks a "
                     f"resend, allowing reprocessing {intake.filename}")
 
+            # Step 10br. The same bytes already an App Statement or an
+            # Attachment for this client: one row, Paul's decision.
+            existing_document = repo.find_document_by_hash(intake.file_hash, receipt_client_id)
+            if existing_document:
+                logger.info(f"capture duplicate of document {existing_document}, moving "
+                            f"inbox pair to {INBOX_PROCESSED_DIRNAME}: {intake.filename}")
+                _log_receipt(
+                    str(uuid.uuid4()), f"{intake.source}:{intake.original_name}",
+                    intake.filename, "duplicate_skipped", firm_id=receipt_firm_id,
+                    duplicate_of=existing_document, duplicate_reason="file_hash_match",
+                    run_id=run_id)
+                _move_inbox_pair_to_processed(intake)
+                stats["duplicates_skipped"] += 1
+                stats["inbox_duplicates_removed"] = stats.get("inbox_duplicates_removed", 0) + 1
+                continue
+
+            # Step 10br. What the document is, before anything is written.
+            # **Where the classifier cannot answer the pair stays in the Receipt
+            # Inbox**, untouched, and is offered again next poll, Paul's
+            # decision of 2026-11-27.
+            try:
+                result = classifier.classify(intake.source_path.read_bytes(), intake.filename)
+            except ClassifierUnavailable:
+                classifier.wait()
+                continue
+
             receipt_id = str(uuid.uuid4())
+            attachments.record_classification(repo, receipt_id, result, intake.filename)
+            if not result.is_receipt:
+                # Q8, Paul's answer of 2026-11-26: with no resolvable client it
+                # is recorded under UNKNOWN and marked for review, the same as a
+                # receipt. record_attachment() adds the reason.
+                try:
+                    store_path = save_inbox_file(receipt_id, receipt_client_id,
+                                                 intake.source_path)
+                    recorded = attachments.record_attachment(
+                        repo, document_id=receipt_id, kind=result.kind,
+                        client_id=receipt_client_id, firm_id=receipt_firm_id,
+                        source=intake.source,
+                        message_id=f"{intake.source}:{intake.original_name}",
+                        filename=intake.filename, file_hash=intake.file_hash,
+                        file_path=store_path,
+                        email_received_at=_iso_utc_from_mtime(intake.source_path),
+                        platform=result.platform, review_reasons=result.review_reasons)
+                    _log_receipt(receipt_id, f"{intake.source}:{intake.original_name}",
+                                 intake.filename, "attachment_recorded",
+                                 firm_id=receipt_firm_id, run_id=run_id)
+                    stats["attachments_recorded"] += 1
+                    if recorded.marked_for_review:
+                        stats["review_flags_issued"] += 1
+                finally:
+                    _move_inbox_pair_to_processed(intake)
+                continue
+
             # receipt_client_id and receipt_firm_id are computed above the hash
             # check. The row is written with UNKNOWN rather than guessing, and
             # UNATTRIBUTED is the firm, because there is no client to take a firm
@@ -2324,7 +2617,21 @@ def process_once():
             # path's worst one did.
             email_outcomes = []
 
-            for att in fetch_attachments(message_id, msg.get("msg")):
+            # Step 10br. Fetched once into a list, because it is now walked
+            # twice: every document is classified before any is written, and
+            # None means the classifier could not answer and the email waits in
+            # INBOX untouched, Paul's decision of 2026-11-27.
+            fetched = list(fetch_attachments(message_id, msg.get("msg")))
+            plans = _classify_email_documents(
+                repo, classifier, client_id, message_id,
+                [(att["id"], att.get("name", "unknown"),
+                  base64.b64decode(att.get("contentBytes", ""))) for att in fetched])
+            if plans is None:
+                logger.error(f"email {message_id} waits in INBOX: the classifier "
+                             f"could not answer")
+                continue
+
+            for att in fetched:
                 att_id = att["id"]
                 filename = att.get("name", "unknown")
                 stats["attachments_processed"] += 1
@@ -2373,7 +2680,34 @@ def process_once():
                 # A hash matching a receipt that is not `ok` or `bank_attachment`, discarded
                 # included, is allowed. Item 34.
 
-                receipt_id = str(uuid.uuid4())
+                # Step 10br. The same bytes already an App Statement or an
+                # Attachment for this client: one row, Paul's decision.
+                existing_document = repo.find_document_by_hash(file_hash, client_id)
+                if existing_document:
+                    logger.info(f"hash duplicate of document {existing_document}, "
+                                f"skipping {filename}")
+                    stats["duplicates_skipped"] += 1
+                    _log_receipt(
+                        str(uuid.uuid4()), message_id, filename, "duplicate_skipped",
+                        firm_id=msg_firm_id, duplicate_of=existing_document,
+                        duplicate_reason="file_hash_match", run_id=run_id)
+                    repo.mark_processed(message_id, att_id, file_hash, existing_document,
+                                        msg_firm_id)
+                    email_outcomes.append("duplicate")
+                    continue
+
+                document_id, result = plans[att_id]
+                attachments.record_classification(repo, document_id, result, filename)
+                if not result.is_receipt:
+                    email_outcomes.append(_record_email_attachment(
+                        repo, stats, run_id, document_id=document_id, result=result,
+                        client_id=client_id, firm_id=firm_id, message_id=message_id,
+                        att_id=att_id, filename=filename, file_data=file_data,
+                        file_hash=file_hash, subject=subject, email_from=email_from,
+                        received_at=received_at))
+                    continue
+
+                receipt_id = document_id
 
                 file_path = save_file(receipt_id, client_id, filename, file_data)
                 stats["receipts_created"] += 1
@@ -2501,6 +2835,18 @@ def process_once():
         processed_today = repo.count_processed_today() if repo is not None else 0
         review_count = _count_review_items(repo)
         last_error = None if errors is None else str(errors)
+        # Step 10br, Paul's decision of 2026-11-27: documents waiting for the
+        # classifier are an error he can see, with the count, in the status
+        # file IntelliBooks shows and in run.log.
+        if classifier is not None:
+            stats["documents_waiting"] = classifier.waiting
+            stats["classifier_calls"] = classifier.calls
+            stats["classifier_input_tokens"] = classifier.input_tokens
+            stats["classifier_output_tokens"] = classifier.output_tokens
+        waiting = _classifier_waiting_message(classifier)
+        if waiting:
+            logger.error(waiting)
+            last_error = waiting if last_error is None else f"{last_error}; {waiting}"
         _write_pipeline_status(datetime.now(timezone.utc).isoformat(), processed_today, review_count, last_error)
         # Item 69. After the status file and before run complete, with its own
         # guard: the ledger is IntelliBooks' and a fault in checking it must not
@@ -2557,6 +2903,18 @@ def main():
         # when the name typed at the prompt was not quite the declared one.
         logger.info(f"the database has columns the schema does not declare, "
                     f"which nothing writes and nothing reads: {undeclared}")
+
+    # Part 1b: were the stored client folder paths filed under the templates the
+    # firm's `client_folders` setting names now? D6 of
+    # `2026-11-29_NOTE_client_folder_structure.md`. Refuses for Part 1a's reason
+    # and in its shape: a pipeline whose stored paths point at nothing would
+    # file new documents into one layout while every old path names another.
+    # Only the four pipeline-owned folders are compared;
+    # `worker/client_folders_guard.py` says why the other three never refuse.
+    folders_refusal = client_folders_guard.check()
+    if folders_refusal:
+        logger.error(folders_refusal)
+        return
 
     if not acquire_lock():
         logger.error("Exiting because another pipeline instance is active")

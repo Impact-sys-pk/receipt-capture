@@ -16,3 +16,8 @@ which is the failure mode it was built to remove.
 # Must be the first import of anything in this repository. The assertion that
 # config is not already loaded lives inside it.
 import live_paths  # noqa: F401
+
+# Step 10br. The classifier every test gets by default, which calls everything a
+# receipt. A plugin rather than a fixture written here, to keep this file to its
+# one job; tests/classifier_default.py says why it exists.
+pytest_plugins = ["classifier_default"]

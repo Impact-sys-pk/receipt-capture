@@ -807,7 +807,8 @@ class ReadsOnlyTest(unittest.TestCase):
             # supposed to be; only where that is has moved.
             self.assertTrue(new[0].startswith("Clients"), new)
             self.assertIn("Test Client Folder", new[0])
-            self.assertIn(capture_report.CLIENT_REPORTS_FOLDER_NAME, new[0])
+            # D6 and D7, 2026-11-29: the fixture's capture_reports template.
+            self.assertIn("Test Capture Reports", new[0])
 
     def test_the_database_file_is_byte_identical_afterwards(self):
         with TempReport() as env:
@@ -886,9 +887,9 @@ class ReadsOnlyTest(unittest.TestCase):
                 f"{directory} is not under config.CLIENTS_ROOT")
             self.assertEqual(
                 directory,
-                config.CLIENTS_ROOT / "Test Client Folder"
-                / config.CLIENT_INTELLIBOOKS_FOLDER_NAME
-                / capture_report.CLIENT_REPORTS_FOLDER_NAME)
+                # ~~/ IntelliBooks / Reports~~ D5 and D7, 2026-11-29: no
+                # IntelliBooks level, and the fixture's capture_reports template.
+                config.CLIENTS_ROOT / "Test Client Folder" / "Test Capture Reports")
 
     def test_the_folder_is_the_shape_receipts_and_statements_use(self):
         r"""What step 10ai means by "matching where receipts and statements
@@ -906,11 +907,13 @@ class ReadsOnlyTest(unittest.TestCase):
                 client,
                 "the reports folder is not a sibling of Receipts and "
                 "Statements")
-        self.assertEqual(
-            sorted([config.CLIENT_RECEIPTS_FOLDER_NAME,
-                    config.CLIENT_STATEMENTS_FOLDER_NAME,
-                    capture_report.CLIENT_REPORTS_FOLDER_NAME]),
-            ["Receipts", "Reports", "Statements"])
+        # ~~The three folder-name constants, sorted, against
+        # ["App Statements", "Receipts", "Reports"]~~ **D6, 2026-11-29: there
+        # are no folder-name constants any more.** The names are the firm's
+        # client_folders setting, so what is asserted is that the report folder
+        # is the firm's capture_reports value and carries no year.
+        self.assertEqual(config.CLIENT_FOLDERS[config.FOLDER_CAPTURE_REPORTS],
+                         ("Test Capture Reports",))
 
     def test_the_folder_name_comes_off_client_folder_name_and_not_client_name(self):
         r"""**The mutation the brief calls the one that matters.**

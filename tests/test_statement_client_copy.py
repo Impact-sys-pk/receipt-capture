@@ -79,11 +79,13 @@ INBOX_SIDECAR = {
 STATEMENT_BYTES = b"a weekly uber statement, as a PDF"
 
 
-def statements_dir(tax_year="2025-26", platform="uber"):
-    """Where the client folder copy lands. `write_client_copy()`'s neighbour."""
-    return (config.CLIENTS_ROOT / "Test Client" /
-            config.CLIENT_INTELLIBOOKS_FOLDER_NAME /
-            config.CLIENT_STATEMENTS_FOLDER_NAME / tax_year / platform)
+def statements_dir(tax_year="2025-26", platform="Uber"):
+    """Where the client folder copy lands. `write_client_copy()`'s neighbour.
+
+    The fixture's app_statements template, live_paths.TEMP_CLIENT_FOLDERS, and
+    the platform as D13 writes it, `Uber` rather than the stored `uber`."""
+    return (config.CLIENTS_ROOT / "Test Client" / "Test Source" / "Platform" /
+            tax_year / platform)
 
 
 def everything_under(root: Path):
@@ -114,15 +116,15 @@ class TheClientFolderCopyIsTheDocumentAloneTest(unittest.TestCase):
             self.call_it()
             self.assertEqual(
                 everything_under(config.CLIENTS_ROOT),
-                ["Test Client/IntelliBooks/Statements/2025-26/uber/"
-                 "uber_2026-04-05.pdf"],
+                ["Test Client/Test Source/Platform/2025-26/Uber/"
+                 "Uber_2026-04-05.pdf"],
                 "a second file was written beside the statement, and 18.2b "
                 "says the copy in the client folder is the document alone")
 
     def test_the_document_is_still_written_and_is_byte_identical(self):
         with TempEnvironment():
             self.call_it()
-            landed = statements_dir() / "uber_2026-04-05.pdf"
+            landed = statements_dir() / "Uber_2026-04-05.pdf"
             self.assertTrue(landed.exists())
             self.assertEqual(landed.read_bytes(), STATEMENT_BYTES)
 
@@ -136,7 +138,7 @@ class TheClientFolderCopyIsTheDocumentAloneTest(unittest.TestCase):
         with TempEnvironment():
             result = self.call_it()
             self.assertIsInstance(result, Path)
-            self.assertEqual(result, statements_dir() / "uber_2026-04-05.pdf")
+            self.assertEqual(result, statements_dir() / "Uber_2026-04-05.pdf")
 
     def test_the_collision_suffix_still_works_on_the_document(self):
         """`unique_path()` is untouched: two statements for one week are two
@@ -144,14 +146,15 @@ class TheClientFolderCopyIsTheDocumentAloneTest(unittest.TestCase):
         with TempEnvironment():
             first = self.call_it()
             second = self.call_it(name="uber_2026-04-05-again.pdf")
-            self.assertEqual(first.name, "uber_2026-04-05.pdf")
-            self.assertEqual(second.name, "uber_2026-04-05-2.pdf")
+            # D13 and D14, 2026-11-29: `Uber` in the folder and the filename.
+            self.assertEqual(first.name, "Uber_2026-04-05.pdf")
+            self.assertEqual(second.name, "Uber_2026-04-05-2.pdf")
             self.assertEqual(
                 everything_under(config.CLIENTS_ROOT),
-                ["Test Client/IntelliBooks/Statements/2025-26/uber/"
-                 "uber_2026-04-05-2.pdf",
-                 "Test Client/IntelliBooks/Statements/2025-26/uber/"
-                 "uber_2026-04-05.pdf"])
+                ["Test Client/Test Source/Platform/2025-26/Uber/"
+                 "Uber_2026-04-05-2.pdf",
+                 "Test Client/Test Source/Platform/2025-26/Uber/"
+                 "Uber_2026-04-05.pdf"])
 
     def test_the_enriched_sidecar_parameter_is_gone(self):
         """It existed only to be written into the file that is no longer
@@ -183,7 +186,7 @@ class ThroughTheRealPipelineTest(unittest.TestCase):
     **It asserts nothing about a sidecar**, which is why this change did not
     break it. Named here because it took a mutation to find it: a
     case-sensitive grep for "Statements" missed it, since it reaches the folder
-    through `config.CLIENT_STATEMENTS_FOLDER_NAME`. What this class adds is
+    through `config.CLIENT_APP_STATEMENTS_FOLDER_NAME`. What this class adds is
     what the client folder holds afterwards, and that the document store is
     untouched by the change.
     """
@@ -211,7 +214,7 @@ class ThroughTheRealPipelineTest(unittest.TestCase):
 
             landed = everything_under(statements_dir())
             self.assertEqual(
-                landed, ["uber_2026-04-05.pdf"],
+                landed, ["Uber_2026-04-05.pdf"],
                 "the statement branch wrote more than the document into the "
                 f"client folder: {landed}")
 
@@ -232,7 +235,7 @@ class ThroughTheRealPipelineTest(unittest.TestCase):
             self.assertTrue(store.exists(), "the document store copy is gone")
             self.assertTrue(str(store).startswith(str(config.FILES_DIR)),
                             f"file_path is not in the document store: {store}")
-            self.assertEqual(filed, statements_dir() / "uber_2026-04-05.pdf")
+            self.assertEqual(filed, statements_dir() / "Uber_2026-04-05.pdf")
             self.assertEqual(
                 everything_under(config.FILES_DIR),
                 [f"CLIENT001/{store.parent.parent.name}/{store.parent.name}/"

@@ -107,6 +107,9 @@ END_DATE_TAX_YEAR = "2026-27"
 START_DATE_TAX_YEAR = "2025-26"
 
 PLATFORM = "uber"
+#: How D13 and D14 write it in the client folder, folder and filename alike.
+#: The stored value above does not change.
+PLATFORM_LABEL = "Uber"
 
 #: The bytes of the statement. A PDF, because `is_supported()` in
 #: `worker/storage/store.py` skips anything outside `SUPPORTED_EXTENSIONS`
@@ -173,11 +176,9 @@ def receipts_rows():
 
 
 def client_statements_root():
-    r"""`Clients\Test Client\IntelliBooks\Statements`, composed the way
-    `file_statement()` composes it rather than written out."""
-    return (config.CLIENTS_ROOT / "Test Client" /
-            config.CLIENT_INTELLIBOOKS_FOLDER_NAME /
-            config.CLIENT_STATEMENTS_FOLDER_NAME)
+    r"""~~`Clients\Test Client\IntelliBooks\Statements`~~ The fixture's
+    app_statements template up to its `{tax_year}`, D6, 2026-11-29."""
+    return config.CLIENTS_ROOT / "Test Client" / "Test Source" / "Platform"
 
 
 def files_under(root: Path):
@@ -258,8 +259,8 @@ class AStatementIsFiledTest(unittest.TestCase):
             self.drive()
             self.assertEqual(
                 files_under(client_statements_root()),
-                [f"{END_DATE_TAX_YEAR}/{PLATFORM}/"
-                 f"{PLATFORM}_{STRADDLING_WEEK_ENDING}.pdf"])
+                [f"{END_DATE_TAX_YEAR}/{PLATFORM_LABEL}/"
+                 f"{PLATFORM_LABEL}_{STRADDLING_WEEK_ENDING}.pdf"])
 
     def test_the_row_carries_everything_that_identifies_the_statement(self):
         with TempEnvironment():
@@ -290,8 +291,8 @@ class AStatementIsFiledTest(unittest.TestCase):
             self.assertTrue(str(filed).startswith(str(config.CLIENTS_ROOT)))
             self.assertEqual(
                 filed,
-                client_statements_root() / END_DATE_TAX_YEAR / PLATFORM /
-                f"{PLATFORM}_{STRADDLING_WEEK_ENDING}.pdf")
+                client_statements_root() / END_DATE_TAX_YEAR / PLATFORM_LABEL /
+                f"{PLATFORM_LABEL}_{STRADDLING_WEEK_ENDING}.pdf")
 
     def test_nothing_was_recorded_as_a_receipt(self):
         """The other half of the classification: a statement is not both."""

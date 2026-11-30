@@ -312,8 +312,11 @@ class TheEmbeddedPathRetriesATransientFailureTest(unittest.TestCase):
                     bare.append(node.lineno)
         self.assertEqual(bare, [],
                          f"app.py extracts without the retry wrapper at {bare}")
-        self.assertEqual(len(wrapped), 4,
-                         f"expected four extracting paths, found {wrapped}")
+        # ~~4~~ Step 10br, 2026-11-27: a fifth, `_change_to_receipt()`, which
+        # reads an Attachment as a receipt when a change_kind note asks. It is
+        # wrapped, which is what this test exists to hold.
+        self.assertEqual(len(wrapped), 5,
+                         f"expected five extracting paths, found {wrapped}")
 
 
 if __name__ == "__main__":

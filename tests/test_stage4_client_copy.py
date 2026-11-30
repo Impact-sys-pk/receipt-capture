@@ -34,6 +34,8 @@ and a `failed` receipt has no gross and is not a result. Held by
 
 import ast
 import json
+
+from live_paths import TEMP_CLIENT_FOLDERS  # D6, 2026-11-29
 import logging
 import os
 import sqlite3
@@ -85,8 +87,14 @@ OUTCOMES = {
 
 #: The names that reach the client folder. `get_client_directory()` composes the
 #: path and everything else goes through it.
-CLIENT_FOLDER_NAMES = ("get_client_directory", "file_receipt", "file_statement",
-                       "write_client_copy")
+#:
+#: **`client_subfolder` added 2026-11-29**, D6. It composes every path below
+#: the client folder from the firm's `client_folders` setting, so a caller of it
+#: reaches `Clients\` without naming `get_client_directory()`. This guard found
+#: that on the first run after the change: `capture_report.output_dir_for`
+#: dropped out of the set it saw.
+CLIENT_FOLDER_NAMES = ("get_client_directory", "client_subfolder", "file_receipt",
+                       "file_statement", "write_client_copy")
 
 
 def production_files():
@@ -266,8 +274,29 @@ class ClientFolderWritersTest(unittest.TestCase):
         # `test_every_caller_goes_through_the_gated_entry_point` below.
         "worker/resolution/service.py::_apply_attached_note",
         "worker/filing.py::get_client_directory",
-        "worker/filing.py::file_statement",
-        "app.py::process_once",
+        # D6, 2026-11-29. Composes the firm's template onto the client folder
+        # and writes nothing; its callers below make the folder they use.
+        "worker/filing.py::client_subfolder",
+        # ~~"worker/filing.py::file_statement"~~ ~~"app.py::process_once"~~
+        # **Step 10br, 2026-11-27.** The statement branch in process_once()
+        # stopped composing the folder itself and hands every App Statement to
+        # worker/attachments.py, and file_statement() now takes its destination
+        # from statement_destination(), split out so a kind change can move a
+        # copy to the same place. attachment_destination() is the new
+        # `Bank Statements\` and `Other Attachments\` route, Paul's decisions of
+        # 2026-10-21. attachments._client_copy() only READS the tree, to give
+        # the published item the copy's place relative to the client folder.
+        "worker/filing.py::statement_destination",
+        "worker/filing.py::attachment_destination",
+        "worker/attachments.py::_client_copy",
+        # Step 10br. The one-off rename of `IntelliBooks\Statements\` to
+        # `App Statements\`, run by hand with the pipeline stopped. It reads
+        # the root to find the folders, and renames them on `--write` only.
+        "migrate_2026_11_27_app_statements_folder.py::main",
+        # D5 and D6, 2026-11-29. Moves every client folder to the firm's
+        # client_folders layout, run by hand with the pipeline stopped, and
+        # changes nothing without `--write`.
+        "migrate_2026_11_29_client_folders.py::main",
         # **Step 10ai, 2026-09-18, Paul's decision.** The capture report moved
         # out of `Intellibills\Exports\` and into
         # `Clients\{name}\IntelliBooks\Reports\`, so a second product now
@@ -396,6 +425,9 @@ FIRM = {
     "email": "bills@example.com",
     "client_top_folder": r"C:\practice\Client Folders",
     "publish_destinations": {"intellibooks": "Incoming"},
+    # Added 2026-11-29, D6, for the same reason again: `_client_folders()`
+    # refuses a record without it.
+    "client_folders": dict(TEMP_CLIENT_FOLDERS),
 }
 
 
@@ -579,8 +611,8 @@ class TheCopyIsImageOnlyTest(unittest.TestCase):
             written, = everything_under(config.CLIENTS_ROOT)
             self.assertEqual(
                 written,
-                f"{FOLDER}/{config.CLIENT_INTELLIBOOKS_FOLDER_NAME}/"
-                f"{config.CLIENT_RECEIPTS_FOLDER_NAME}/2025-26/"
+                # D6, 2026-11-29: the fixture's receipts template.
+                f"{FOLDER}/Test Source/2025-26/Receipt Copies/"
                 "2026-04-01_apcoa-parking_12.00.pdf")
 
     def test_the_copy_is_recorded_as_the_filed_path(self):
@@ -1222,7 +1254,11 @@ class DuplicateDetectionDoesNotDependOnTheTriggerTest(unittest.TestCase):
         self.assertEqual(
             sites,
             {"is_recorded_and_filed": [],
-             "find_blocker_by_hash": ["app.py::process_once"] * 3,
+             # Step 10br, 2026-11-27: a fourth, the first pass that classifies
+             # an email's documents before any is written, which skips what
+             # the loop will skip.
+             "find_blocker_by_hash": ["app.py::_classify_email_documents"]
+                                     + ["app.py::process_once"] * 3,
              "is_published": ["worker/extraction_pipeline.py::"
                               "process_extraction_result",
                               "worker/resolution/service.py::"

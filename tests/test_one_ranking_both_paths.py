@@ -332,6 +332,8 @@ class OneRankingNotTwoTest(unittest.TestCase):
              ("failed", "INBOX.Failed Processing"),
              ("needs_review", "INBOX.Needs Review"),
              ("possible_duplicate", "INBOX.Possible Duplicate"),
+             # Step 10br, Paul's answer of 2026-11-26: just above ok.
+             ("attachment", "INBOX.Attachments"),
              ("ok", "INBOX.Processed Receipts"),
              ("duplicate", "INBOX.Duplicates")])
 

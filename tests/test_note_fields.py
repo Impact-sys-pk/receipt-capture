@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 EXCLUDED = {"tests", ".history", "archive", ".venv", ".git", "__pycache__"}
 HOME = "worker/note_fields.py"
 USERS = {"worker/resolution/service.py", "worker/receipt_rules.py",
-         "worker/mapping_notes.py"}
+         "worker/mapping_notes.py",
+         # Step 10br, 2026-11-27: the change_kind and delete notes.
+         "worker/attachments.py"}
 READER_WORDING = "' must be text, got "
 
 #: (file, function) holding the reader's wording outside the home. **None.**

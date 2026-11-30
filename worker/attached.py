@@ -39,7 +39,13 @@ message that connected the two has gone.
 
 `receipt_id`, `client_id`, `transaction_id`, `transaction_date`,
 `transaction_description`, `transaction_amount`, `filename`, `attached_at`, plus
-`schema` and `action`. Nothing else is read.
+`schema` and `action`. ~~Nothing else is read.~~ **From 2026-11-30, D10 of
+`2026-11-29_NOTE_client_folder_structure.md`, also `kind`, `platform` and
+`week_ending`, all optional.** A message that carries a kind is an App
+Statement, Bank Statement or Other Attachment, and is handed to
+`record_attachment()` in `worker\\attachments.py` rather than written as a
+`bank_attachment` receipt; see `_record_kinded_document()`. A message with no
+kind takes the route below exactly as before. Nothing else is read.
 
 **`receipt_id` is minted by Desktop, and that is what makes the handoff need no
 reply channel.** Desktop has to send the 10f.37 `attached` note when the
@@ -86,6 +92,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import config
+from worker.attachments import find_document, record_attachment
 from worker.storage.store import compute_hash, is_supported, save_inbox_file
 from worker.validation.rules import unreadable_year, unreadable_year_reason
 
@@ -167,6 +174,12 @@ class AttachedMessage:
     filename: str
     attached_at: str
     attached_by: Optional[str] = None
+    # D10 of `2026-11-29_NOTE_client_folder_structure.md`, 2026-11-30. All
+    # three None on a message with no kind, which is every message the route
+    # carried before D10 and keeps today's receipt-shaped route exactly.
+    kind: Optional[str] = None
+    platform: Optional[str] = None
+    week_ending: Optional[str] = None
 
 
 def _text(raw: Dict[str, Any], key: str) -> str:
@@ -265,6 +278,8 @@ def parse_attached_message(raw: Any) -> AttachedMessage:
     # value and must read as one.
     amount = round(abs(float(amount)), 2)
 
+    kind, platform, week_ending = _document_kind(raw)
+
     return AttachedMessage(
         receipt_id=receipt_id,
         client_id=_text(raw, "client_id"),
@@ -275,7 +290,82 @@ def parse_attached_message(raw: Any) -> AttachedMessage:
         filename=filename,
         attached_at=_text(raw, "attached_at"),
         attached_by=raw.get("attached_by"),
+        kind=kind,
+        platform=platform,
+        week_ending=week_ending,
     )
+
+
+def _document_kind(raw: Dict[str, Any]):
+    """`kind`, `platform` and `week_ending`, validated together. D10.
+
+    **All three optional, so every message in flight today still parses.** A
+    message with none of them is today's route and returns three Nones.
+
+    **What is refused, and why each.**
+
+    - A `kind` that is not one of `config.ATTACHMENT_KINDS`. **`receipt` is
+      refused too**, although `config.DOCUMENT_KINDS` holds it: the receipt
+      route is the message with no kind, so `receipt` would be a second way of
+      saying the same thing, and `record_attachment()` raises on it.
+    - An App Statement with no platform or no week ending. Both name the
+      folder, so the message does not match the contract without them.
+    - A platform outside `config.APP_STATEMENT_PLATFORMS`, exactly as spelled
+      there. Lowercase, because `statements.platform` stores lowercase and
+      `platform_label()` makes `Uber` only where a path is composed, D13.
+    - A week ending that is not zero-padded `YYYY-MM-DD`, not a real date, or
+      outside the implausible year bound: `transaction_date`'s three checks
+      above, and for a sharper reason here, because this date DOES name a tax
+      year folder through `determine_tax_year()`.
+    - **A platform or a week ending on anything but an App Statement**,
+      including on a message with no kind. A platform with no kind is a Desktop
+      half that meant a statement and did not say so; taken as it came, it
+      would file as a receipt, which is the fault D10 removes.
+      `parse_change_kind_note()` drops the two for the other kinds instead;
+      this function refuses, because it is the stricter of the two by its
+      own docstring and a mismatched message is worth surfacing.
+    """
+    kind = raw.get("kind")
+    platform = raw.get("platform")
+    week_ending = raw.get("week_ending")
+
+    if kind is None:
+        if platform is not None or week_ending is not None:
+            raise AttachedMessageError(
+                "'platform' and 'week_ending' belong to an App Statement, and "
+                "this message carries no 'kind'")
+        return None, None, None
+
+    if kind not in config.ATTACHMENT_KINDS:
+        raise AttachedMessageError(
+            f"'kind' must be one of {config.ATTACHMENT_KINDS} or absent, got "
+            f"{kind!r}. A message with no kind is the receipt route")
+
+    if kind != config.KIND_APP_STATEMENT:
+        if platform is not None or week_ending is not None:
+            raise AttachedMessageError(
+                f"'platform' and 'week_ending' belong to an App Statement, and "
+                f"this message's kind is {kind!r}")
+        return kind, None, None
+
+    if platform not in config.APP_STATEMENT_PLATFORMS:
+        raise AttachedMessageError(
+            f"an App Statement needs 'platform', one of "
+            f"{config.APP_STATEMENT_PLATFORMS}, got {platform!r}")
+    if not isinstance(week_ending, str) or not _ISO_DATE_RE.match(week_ending):
+        raise AttachedMessageError(
+            f"an App Statement needs 'week_ending' as YYYY-MM-DD, got "
+            f"{week_ending!r}")
+    try:
+        datetime.fromisoformat(week_ending)
+    except ValueError as error:
+        raise AttachedMessageError(
+            f"'week_ending' {week_ending!r} is not a date: {error}") from None
+    implausible = unreadable_year(week_ending)
+    if implausible is not None:
+        raise AttachedMessageError(
+            f"'week_ending' {unreadable_year_reason(implausible)}: {week_ending!r}")
+    return kind, platform, week_ending
 
 
 @dataclass
@@ -328,6 +418,19 @@ def record_attached_document(repo, message: AttachedMessage,
                                already_recorded=True,
                                stored_path=Path(existing["file_path"]))
 
+    if message.kind:
+        # D10. The same idempotency for a document that filed as an App
+        # Statement or an Attachment: the id Desktop minted is the row's id.
+        recorded = find_document(repo, message.receipt_id)
+        if recorded:
+            logger.info(
+                "the document for transaction %s is already recorded as %s %s, "
+                "so nothing is archived and no second row is written",
+                message.transaction_id, recorded["table"], message.receipt_id)
+            return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
+                                   already_recorded=True,
+                                   stored_path=Path(recorded["file_path"]))
+
     client = config.CLIENTS_BY_ID.get(message.client_id)
     if not client:
         return AttachedOutcome(
@@ -346,6 +449,10 @@ def record_attached_document(repo, message: AttachedMessage,
     # keyed on client_id, and the year and month are the arrival date, so no
     # file in the store ever has to move.
     data = document.read_bytes()
+
+    if message.kind:
+        return _record_kinded_document(repo, message, client, document, data)
+
     stored = save_inbox_file(message.receipt_id, message.client_id, document)
 
     repo.save_receipt(
@@ -401,6 +508,63 @@ def record_attached_document(repo, message: AttachedMessage,
         "never validated and never published",
         message.receipt_id, message.transaction_id, message.client_id, stored,
         config.BANK_ATTACHMENT_STATUS)
+    return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
+                           stored_path=stored)
+
+
+def _record_kinded_document(repo, message: AttachedMessage, client: Dict[str, Any],
+                            document: Path, data: bytes) -> AttachedOutcome:
+    """A document that says what kind it is goes to `record_attachment()`. D10.
+
+    **Routed, not reimplemented.** `record_attachment()`'s App Statement branch
+    works out `statement_destination()` from `determine_tax_year(week_ending)`,
+    places the copy and writes the `statements` row with `filed_path` set. The
+    other two kinds go to `attachments` and their own folders. **The copy is
+    therefore written now, on arrival, and on every trigger**: D10's accepted
+    consequences, because `worker\\attachments.py` never reads F16.
+
+    **No `receipts` row and no arrival `resolution_events` row.** That row
+    exists to carry the transaction's three values to Post, where a receipt's
+    copy is named from them; a statement's copy is named from its platform and
+    week and is already written. The transaction id survives on the
+    `recorded` event's `message_id`.
+
+    **The same bytes already recorded for this client are refused**, by the two
+    checks every other caller of `record_attachment()` makes first, in
+    `_plan_email_attachments()`'s order: a receipt whose status is in
+    `config.HASH_DUPLICATE_STATUSES`, then an App Statement or Attachment.
+    Nothing on this route checked a hash before. Refused rather than skipped,
+    so the message lands in `failed\\` with the reason and Paul sees it: the
+    transaction in Desktop names an id this pipeline has not recorded.
+    """
+    file_hash = compute_hash(data)
+    blocker = repo.find_blocker_by_hash(file_hash, message.client_id)
+    if blocker:
+        return AttachedOutcome(
+            recorded=False, receipt_id=message.receipt_id,
+            reason=(f"these bytes are already receipt {blocker.receipt_id}, "
+                    f"status {blocker.status}, for client {message.client_id}, "
+                    "so no second copy is filed"))
+    already = repo.find_document_by_hash(file_hash, message.client_id)
+    if already:
+        return AttachedOutcome(
+            recorded=False, receipt_id=message.receipt_id,
+            reason=(f"these bytes are already document {already} for client "
+                    f"{message.client_id}, so no second copy is filed"))
+
+    stored = save_inbox_file(message.receipt_id, message.client_id, document)
+    recorded = record_attachment(
+        repo, document_id=message.receipt_id, kind=message.kind,
+        client_id=message.client_id, firm_id=client["firm_id"],
+        source=ATTACHED_ROW_SOURCE,
+        message_id=f"{MESSAGE_ID_PREFIX}:{message.transaction_id}",
+        filename=message.filename, file_hash=file_hash, file_path=stored,
+        platform=message.platform, week_ending=message.week_ending)
+    logger.info(
+        "document %s attached to transaction %s for client %s recorded as %s "
+        "in %s, archived at %s",
+        message.receipt_id, message.transaction_id, message.client_id,
+        message.kind, recorded.table, stored)
     return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
                            stored_path=stored)
 

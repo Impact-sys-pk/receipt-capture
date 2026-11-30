@@ -1258,7 +1258,12 @@ class DuplicateDetectionDoesNotDependOnTheTriggerTest(unittest.TestCase):
              # an email's documents before any is written, which skips what
              # the loop will skip.
              "find_blocker_by_hash": ["app.py::_classify_email_documents"]
-                                     + ["app.py::process_once"] * 3,
+                                     + ["app.py::process_once"] * 3
+                                     # D10, 2026-11-30: a fifth, the attach
+                                     # route's kinded branch. It refuses bytes
+                                     # already a finished receipt for this
+                                     # client, as the other four skip them.
+                                     + ["worker/attached.py::_record_kinded_document"],
              "is_published": ["worker/extraction_pipeline.py::"
                               "process_extraction_result",
                               "worker/resolution/service.py::"

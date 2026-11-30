@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import config
 from worker import attached, london_time, mapping_notes, note_fields, receipt_rules
+from worker.attachments import find_document
 from worker.categorisation.chart import get_chart_accounts_for_client
 from worker.client_copy import (
     REMOVAL_ALREADY_GONE,
@@ -3128,6 +3129,46 @@ def _apply_recategorise_note(repo, categorisation_engine, receipt: Dict[str, Any
         category=categorisation)
 
 
+def _attached_note_for_a_document(repo, note: ResolutionNote) -> Optional[ResolutionOutcome]:
+    r"""An `attached` note for a document that filed as an App Statement or an
+    Attachment. D10 of `2026-11-29_NOTE_client_folder_structure.md`, section 3
+    of its brief. None when the id names no such document.
+
+    **What it did before, established 2026-11-30 by
+    `tests/test_attached_app_statement.py` run red.** `_receipt_for_note()`
+    found no `receipts` row, `apply_resolution_note()` returned `not_found`
+    with "no receipt matched this id", and `app.py` logged it at ERROR and
+    moved the note to `Resolutions\failed\`. Nothing retries a note there.
+
+    **Applied, logged, and nothing else.** The client folder copy was written
+    when the document arrived, by `record_attachment()`, so there is nothing
+    left for Post to do. No `resolution_events` row: that table is the
+    receipts' audit, and a note that changes nothing is recorded in the log.
+
+    **Asked before the receipt, not only when there is none.** Section 4's
+    backfill gives each of Shaun Brzyski's 14 kept statements a `statements`
+    row under the id of the `bank_attachment` receipt it came from, so both
+    rows exist. Asked receipt first, a second Post of one of those
+    transactions would reach `_apply_attached_note()`, find `filed_path`
+    empty, and write the receipt-style copy back into the receipts folder:
+    the duplicate D10 removes. Measured red the same day.
+    """
+    document = find_document(repo, note.receipt_id) if note.receipt_id else None
+    if document is None:
+        return None
+    logger.info(
+        "IntelliBooks Desktop says document %s is attached to a transaction. "
+        "It is filed as an %s in %s, and its client folder copy was written "
+        "when it arrived, at %s, so this note has nothing left to do",
+        note.receipt_id, document["kind"], document["table"],
+        document.get("filed_path") or "no client folder copy")
+    return ResolutionOutcome(
+        outcome=ATTACHED_ACTION, receipt_id=note.receipt_id,
+        filed_path=document.get("filed_path"),
+        message=(f"Filed as an {document['kind']} in {document['table']} when "
+                 "it arrived. Nothing was changed."))
+
+
 def apply_resolution_note(repo, categorisation_engine, note: dict) -> ResolutionOutcome:
     """Back-feed entry point. Design document 12.3.
 
@@ -3176,6 +3217,11 @@ def apply_resolution_note(repo, categorisation_engine, note: dict) -> Resolution
             message=f"This resolution note does not match the contract: {exc}",
             error_detail=str(exc),
         )
+
+    if parsed.action == ATTACHED_ACTION:
+        filed_as_document = _attached_note_for_a_document(repo, parsed)
+        if filed_as_document is not None:
+            return filed_as_document
 
     receipt = _receipt_for_note(repo, parsed)
     if not receipt:

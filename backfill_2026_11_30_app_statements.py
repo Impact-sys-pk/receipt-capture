@@ -17,8 +17,16 @@ Desktop's Attach Doc route recorded when the statement was attached to a bank
 line, before D10 existed. That receipt holds the archive copy.
 
 - `statement_id` is that receipt's id, which is the id the bank line's `docId`
-  names in Desktop and the id D10's attach route would have given the row. The
-  receipt row is not changed.
+  names in Desktop and the id D10's attach route would have given the row.
+  ~~The receipt row is not changed.~~ **From 2026-11-30, D21b of
+  `2026-11-29_NOTE_client_folder_structure.md`, the receipt's status goes from
+  `bank_attachment` to `reclassified`**, which is what `_receipt_to_attachment()`
+  in `worker\attachments.py` does when a receipt turns out to be a document.
+  Paul's reason: `capture_report.py` describes a `bank_attachment` receipt as
+  "never read or published on its own", which is untrue of a platform
+  statement. **That makes this a write to `receipts` as well**, covered by the
+  same database copy. Nothing else on the receipt row changes; `filed_path` is
+  already empty, which the plan requires.
 - `file_path` is the receipt's archive copy, checked on disk and by hash.
 - `filed_path` is the file in the client folder, which is Intellibills' copy
   from the moment this row exists.
@@ -70,6 +78,8 @@ from migrate_2026_11_29_client_folders import (
 #: The receipt status a match must carry: attached to a bank line. **Not the
 #: document kind `bank_statement`**, which is one word apart.
 BANK_ATTACHMENT_STATUS = "bank_attachment"
+#: config.RECLASSIFIED_STATUS, D21b. What each matched receipt becomes.
+RECLASSIFIED_STATUS = "reclassified"
 #: `save_statement()`'s default, the only status a `statements` row has had.
 STATEMENT_STATUS = "filed"
 #: config.KIND_APP_STATEMENT and config.APP_STATEMENT_PLATFORMS, as literals for
@@ -248,8 +258,8 @@ def report(result: Plan) -> None:
               f"source={row.source} status={STATEMENT_STATUS}")
         print(f"    filed_path {row.filed_path}")
         print(f"    file_path  {row.file_path}")
-        print(f"    from receipt {row.receipt['receipt_id']} "
-              f"({row.receipt['status']}), {row.receipt['filename']}")
+        print(f"    from receipt {row.receipt['receipt_id']}, {row.receipt['filename']}")
+        print(f"    receipts.status {row.receipt['status']} -> {RECLASSIFIED_STATUS}")
     print(f"refusals: {len(result.refusals)}")
     for reason in result.refusals:
         print(f"  {reason}")
@@ -297,8 +307,22 @@ def apply(conn, db_path: Path, result: Plan) -> Path:
                 "requested_at, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (str(uuid.uuid4()), row.statement_id, ACT_RECORDED,
                  json.dumps(recorded_detail(row, now), ensure_ascii=False), None, now))
+            # D21b. Guarded on the status the plan read, so a row something else
+            # changed since the plan is refused rather than overwritten, and in
+            # the same transaction, so a refusal undoes the inserts above too.
+            changed = conn.execute(
+                "UPDATE receipts SET status = ? WHERE receipt_id = ? AND status = ?",
+                (RECLASSIFIED_STATUS, row.statement_id, BANK_ATTACHMENT_STATUS)).rowcount
+            if changed != 1:
+                raise RuntimeError(
+                    f"receipt {row.statement_id} is no longer {BANK_ATTACHMENT_STATUS}; "
+                    "nothing written")
 
     for row in result.rows:
+        status = conn.execute("SELECT status FROM receipts WHERE receipt_id = ?",
+                              (row.statement_id,)).fetchone()
+        if tuple(status or ()) != (RECLASSIFIED_STATUS,):
+            raise RuntimeError(f"read back: receipt {row.statement_id} is {status}")
         stored = conn.execute(
             "SELECT client_id, platform, week_ending, source, file_hash, file_path, "
             "filed_path, status FROM statements WHERE statement_id = ?",
@@ -359,7 +383,8 @@ def main(argv=None) -> int:
             print("dry run: nothing changed. Run again with --write to apply.")
             return 0
         backup = apply(conn, db_path, result)
-        print(f"applied and read back: {len(result.rows)} statements rows. "
+        print(f"applied and read back: {len(result.rows)} statements rows, "
+              f"{len(result.rows)} receipts set {RECLASSIFIED_STATUS}. "
               f"Database copy taken first: {backup}")
         return 0
     finally:

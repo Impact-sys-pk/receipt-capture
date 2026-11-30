@@ -123,6 +123,7 @@ class TheConstantsAreTheSystemsTest(unittest.TestCase):
 
     def test_each_literal_equals_its_source(self):
         self.assertEqual(backfill.BANK_ATTACHMENT_STATUS, config.BANK_ATTACHMENT_STATUS)
+        self.assertEqual(backfill.RECLASSIFIED_STATUS, config.RECLASSIFIED_STATUS)
         self.assertEqual(backfill.KIND_APP_STATEMENT, config.KIND_APP_STATEMENT)
         self.assertEqual(backfill.APP_STATEMENT_PLATFORMS, config.APP_STATEMENT_PLATFORMS)
         self.assertEqual(backfill.ACT_RECORDED, attachments.ACT_RECORDED)
@@ -153,6 +154,8 @@ class TheDryRunTest(BackfillTestCase):
             self.assertEqual(code, 0, out)
             self.assertIn("statements rows to write: 1", out)
             self.assertIn("refusals: 0", out)
+            # D21b: the plan names the status change, and the dry run makes none.
+            self.assertIn("receipts.status bank_attachment -> reclassified", out)
             self.assertEqual(config.DB_PATH.read_bytes(), before_db)
             self.assertEqual(files_and_bytes(config.CLIENTS_ROOT), before_clients)
             self.assertEqual(self.table("SELECT * FROM statements"), [])
@@ -178,8 +181,10 @@ class TheWriteTest(BackfillTestCase):
             self.assertEqual(row["file_hash"], receipt["file_hash"])
             self.assertEqual(row["file_path"], receipt["file_path"])
             self.assertEqual(Path(row["filed_path"]), kept)
-            # The receipt is not touched, and nothing in the client folder is.
-            self.assertEqual(self.table("SELECT * FROM receipts"), [receipt])
+            # ~~The receipt is not touched~~ D21b, 2026-11-30: only its status
+            # moves, to `reclassified`. Nothing in the client folder is touched.
+            self.assertEqual(self.table("SELECT * FROM receipts"),
+                             [dict(receipt, status=config.RECLASSIFIED_STATUS)])
             self.assertEqual(files_and_bytes(config.CLIENTS_ROOT), before_clients)
             backups = list(config.DB_PATH.parent.glob("*before-app-statements-backfill.db"))
             self.assertEqual(len(backups), 1, backups)
@@ -237,6 +242,47 @@ class TheWriteTest(BackfillTestCase):
                 kind=config.KIND_APP_STATEMENT, platform="uber", week_ending=WEEK))
             self.assertEqual(files_and_bytes(config.CLIENTS_ROOT), before)
             self.assertEqual(len(self.table("SELECT * FROM statements")), 1)
+
+
+class TheReceiptIsReclassifiedTest(BackfillTestCase):
+    """D21b of `2026-11-29_NOTE_client_folder_structure.md`, Paul, 2026-11-30."""
+
+    def test_the_capture_report_no_longer_calls_it_a_bank_attachment(self):
+        """Paul's reason for D21b, read from `capture_report.py` itself."""
+        import capture_report
+        with TempEnvironment():
+            self.setup_shaun()
+            self.run_script("--write")
+            (receipt,) = self.table("SELECT status FROM receipts")
+            self.assertEqual(receipt["status"], config.RECLASSIFIED_STATUS)
+            sentence = capture_report.OUTCOMES[receipt["status"]]
+            self.assertNotEqual(sentence,
+                                capture_report.OUTCOMES[config.BANK_ATTACHMENT_STATUS])
+
+    def test_a_receipt_changed_after_the_plan_writes_nothing(self):
+        """The status write is guarded on the status the plan read, and it is in
+        the inserts' transaction, so a refusal there leaves no statements row."""
+        import sqlite3
+        with TempEnvironment():
+            self.setup_shaun()
+            firms = config.PRACTICE_ROOT / "firms-for-backfill.json"
+            firms.write_text(json.dumps({"firms": list(config.FIRMS.values())}),
+                             encoding="utf-8")
+            templates, fmt = backfill.read_firm_templates(firms)
+            conn = sqlite3.connect(config.DB_PATH)
+            try:
+                result = backfill.plan(conn, config.CLIENTS_ROOT, templates, fmt,
+                                       {"Test Client": [config.CLIENTS_BY_ID["CLIENT001"]]})
+                self.assertEqual(len(result.rows), 1)
+                conn.execute("UPDATE receipts SET status = 'discarded'")
+                conn.commit()
+                with self.assertRaises(RuntimeError):
+                    backfill.apply(conn, config.DB_PATH, result)
+            finally:
+                conn.close()
+            self.assertEqual(self.table("SELECT * FROM statements"), [])
+            self.assertEqual(self.table(
+                "SELECT * FROM attachment_events WHERE act = 'recorded'"), [])
 
 
 class TheRefusalsTest(BackfillTestCase):

@@ -801,6 +801,11 @@ class TheSweepsTest(AttachedTestCase):
             # `statements` row for. One-off, run by hand, nothing in the poll
             # calls it, and its dry run opens the database `mode=ro`.
             "_receipts_holding_bytes",
+            # **Finds it, and is meant to.** The same script's `apply()`, from
+            # D21b, 2026-11-30: it reads back the status it has just set,
+            # `bank_attachment` to `reclassified`, by receipt_id, for the rows
+            # it planned. One-off, run by hand with `--write`.
+            "apply",
         }
         found = set()
         for path in tracked_python_files():

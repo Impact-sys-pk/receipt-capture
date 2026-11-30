@@ -387,6 +387,17 @@ class StatusEnumerationTest(unittest.TestCase):
         """The premise. A fourth writer makes the enumeration incomplete."""
         found = statements_writing_receipts_status()
         listing = "\n".join(f"  {p}:{n}  {s[:90]}" for p, n, s in found)
+        # D21b, 2026-11-30: one one-off script writes `receipts.status`, and it
+        # writes one value only, `backfill.RECLASSIFIED_STATUS`, held equal to
+        # `config.RECLASSIFIED_STATUS` by tests/test_backfill_app_statements.py
+        # and so already in the set. Named and counted here rather than let
+        # through by a pattern, so a second one-off still goes red.
+        one_off = [f for f in found
+                   if str(f[0]) == "backfill_2026_11_30_app_statements.py"]
+        self.assertEqual(len(one_off), 1, listing)
+        import backfill_2026_11_30_app_statements as backfill
+        self.assertIn(backfill.RECLASSIFIED_STATUS, capture_report.OUTCOMES)
+        found = [f for f in found if f not in one_off]
         where = sorted({str(path) for path, _lineno, _sql in found})
         self.assertEqual(
             where, [str(Path("worker/database/repository.py"))],

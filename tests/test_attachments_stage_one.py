@@ -455,11 +455,28 @@ class _Status(Exception):
 
 
 class FakeMessages:
+    """Stands in for `client.messages`. **Never a real call.**
+
+    `create()` binds its keywords to the installed SDK's own
+    `Messages.create` signature before anything else, so a keyword the real
+    SDK would refuse raises `TypeError` here too. 2026-11-30: without this,
+    `temperature=0` passed every test for eleven weeks while every real call
+    failed. `anthropic` is imported for the signature only; nothing in it is
+    instantiated or called. It is whatever version is installed, which is the
+    one that runs live. The shape inside `messages` is not checked."""
+
+    from inspect import signature as _signature
+    from anthropic.resources.messages import Messages as _Messages
+    REAL_CREATE = _signature(_Messages.create)
+    del _signature, _Messages
+
     def __init__(self, outcomes):
         self.outcomes = list(outcomes)
         self.calls = 0
 
     def create(self, **kwargs):
+        # `None` stands in for `self`, the real method's first parameter.
+        self.REAL_CREATE.bind(None, **kwargs)
         self.calls += 1
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
@@ -473,6 +490,34 @@ def haiku(*outcomes):
     messages = FakeMessages(outcomes)
     client = types.SimpleNamespace(messages=messages)
     return HaikuClassifier("key", client=client, sleep=lambda s: None), messages
+
+
+class TheStubIsHeldToTheRealSignatureTest(unittest.TestCase):
+    """`PROMPT_claude_code_2026-11-30_classifier_stub_signature_guard.md`.
+
+    `temperature=0` sat on the Haiku call from 2026-09-12 to 2026-11-30 and the
+    installed `anthropic` never accepted it, so every real call raised
+    `TypeError`. The suite passed throughout because `FakeMessages.create()`
+    took any keyword. It now refuses what the real one refuses."""
+
+    def call(self, **extra):
+        return FakeMessages(['{"kind": "receipt", "platform": null}']).create(
+            model="m", max_tokens=10, messages=[], **extra)
+
+    def test_a_keyword_the_real_sdk_refuses_is_refused(self):
+        with self.assertRaises(TypeError) as caught:
+            self.call(temperature=0)
+        self.assertIn("temperature", str(caught.exception))
+
+    def test_a_keyword_the_real_sdk_takes_is_taken(self):
+        self.assertTrue(self.call(system="be brief").content)
+
+    def test_it_is_the_installed_signature_and_not_a_list(self):
+        """Whatever `anthropic` is installed is what runs live,
+        `requirements.txt` asking only `>=2.14.0`."""
+        import inspect
+        from anthropic.resources.messages import Messages
+        self.assertEqual(FakeMessages.REAL_CREATE, inspect.signature(Messages.create))
 
 
 class TheCallTest(unittest.TestCase):

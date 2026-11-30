@@ -297,6 +297,11 @@ class ClientFolderWritersTest(unittest.TestCase):
         # client_folders layout, run by hand with the pipeline stopped, and
         # changes nothing without `--write`.
         "migrate_2026_11_29_client_folders.py::main",
+        # D14a, 2026-11-30. Reads the root to enumerate each client's App
+        # Statements folder and hash what is in it. **Writes nothing under
+        # it, with or without `--write`**: only `statements` rows, and
+        # tests/test_backfill_app_statements.py holds the folder unchanged.
+        "backfill_2026_11_30_app_statements.py::main",
         # **Step 10ai, 2026-09-18, Paul's decision.** The capture report moved
         # out of `Intellibills\Exports\` and into
         # `Clients\{name}\IntelliBooks\Reports\`, so a second product now

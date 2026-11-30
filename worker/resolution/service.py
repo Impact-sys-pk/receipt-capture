@@ -27,7 +27,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import config
 from worker import attached, london_time, mapping_notes, note_fields, receipt_rules
-from worker.attachments import ACT_DELETED, remove_attachment_client_copy, resolve_document
+from worker.attachments import (
+    ACT_DELETED,
+    publish_removed,
+    remove_attachment_client_copy,
+    resolve_document,
+)
 from worker.categorisation.chart import get_chart_accounts_for_client
 from worker.client_copy import (
     REMOVAL_ALREADY_GONE,
@@ -3224,6 +3229,8 @@ def _discarded_note_for_a_document(repo, note: ResolutionNote) -> Optional[Resol
          "note_receipt_id": note.receipt_id, "note_action": "discarded",
          "reason": note.reason},
         note.resolved_at, act=ACT_DELETED)
+    # 2026-11-30: tell IntelliBooks Desktop, under the id it holds the row by.
+    publish_removed(repo, document)
     pointed = (f", through document {document_id}, which this id was pointed at"
                if document_id != note.receipt_id else "")
     logger.info(

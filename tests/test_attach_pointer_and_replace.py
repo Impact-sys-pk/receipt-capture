@@ -488,6 +488,9 @@ class TheResolutionServiceCallIsUntouchedTest(unittest.TestCase):
                                    ("attachments.py", "_replace_statement", "publish_document"),
                                    ("attachments.py", "publish_document", "_publish"),
                                    ("attachments.py", "publish_receipt_moved", "_publish"),
+                                   # 2026-11-30, the removed item: "the
+                                   # document was removed".
+                                   ("attachments.py", "publish_removed", "_publish"),
                                    ("attachments.py", "record_attachment", "publish_document"),
                                    ("extraction_pipeline.py", "process_extraction_result",
                                     "publish_receipt")],
@@ -767,6 +770,22 @@ class AChangeOfKindReplacesAWeekAlreadyFiledTest(PollTestCase):
             self.assertEqual(len(events(FIRST_ID, attachments.ACT_REPLACED)), 1)
             self.assertEqual(len(events(SECOND_ID, attachments.ACT_POINTED)), 1)
 
+    def test_desktop_is_told_the_converted_document_has_gone(self):
+        """The converted id's row is removed and Desktop holds a row under it.
+        The kept row's item stays an ordinary one."""
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            self.file_the_week()
+            self.hand_over(message(SECOND_ID, "txn-second", "misc.pdf",
+                                   kind=config.KIND_OTHER_ATTACHMENT), CLEARER)
+            self.poll()
+            self.change_kind_note(SECOND_ID, config.KIND_APP_STATEMENT, "uber", WEEK)
+            self.poll()
+            folder = attachments.exchange_dir()
+            converted = json.loads((folder / f"{SECOND_ID}.json").read_text(encoding="utf-8"))
+            kept = json.loads((folder / f"{FIRST_ID}.json").read_text(encoding="utf-8"))
+            self.assertIs(converted["removed"], True)
+            self.assertIs(kept["removed"], False)
+
     def test_a_statement_kept_in_its_own_week_is_not_replaced_by_itself(self):
         with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
             self.file_the_week()
@@ -866,6 +885,20 @@ class ADiscardedNoteForADocumentTest(PollTestCase):
             (row,) = self.table("SELECT status FROM receipts")
             self.assertEqual(row["status"], "discarded")
             self.assertEqual(events(FIRST_ID, attachments.ACT_DELETED), [])
+
+    def test_desktop_is_told_the_document_has_gone(self):
+        """2026-11-30, `PROMPT_claude_code_2026-11-30_deleted_document_item.md`.
+        The item goes under the id Desktop holds the row by, which for a
+        pointed note is the document's own id, not the note's."""
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            self.file_and_replace()
+            self.discarded_note(SECOND_ID, delete_client_copy=True)
+            self.poll()
+            item = json.loads((attachments.exchange_dir() / f"{FIRST_ID}.json")
+                              .read_text(encoding="utf-8"))
+            self.assertIs(item["removed"], True)
+            self.assertEqual(item["client_id"], "CLIENT001")
+            self.assertIsNone(item["client_copy"])
 
     def test_a_backfilled_week_discards_the_statement_not_the_receipt(self):
         """Section 4's backfill: a `reclassified` receipt and a `statements`

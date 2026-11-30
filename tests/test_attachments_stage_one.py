@@ -749,6 +749,74 @@ class DeleteTest(NotesTestCase):
         self.routes.email_attachment(message_id="again", names=("barclays.pdf",))
         self.assertEqual(len(table("attachments")), 1)
 
+    # --- 2026-11-30, PROMPT_claude_code_2026-11-30_deleted_document_item.md ---
+    # A delete was applied and nothing was published, so the row stayed on the
+    # Documents tab for ever. The item now says the document is gone.
+
+    def test_a_delete_publishes_an_item_saying_the_document_is_gone(self):
+        doc = self.arrive_bank()
+        before = exchange_items()[doc]
+        self.assertIs(before["removed"], False)
+        archive = table("attachments")[0]["file_path"]
+        self.write_note(self.delete_note(doc))
+        self.poll()
+        item = exchange_items()[doc]
+        self.assertIs(item["removed"], True)
+        # What Desktop finds the row by, and what tells it the client.
+        self.assertEqual((item["document_id"], item["client_id"]),
+                         (doc, before["client_id"]))
+        # The row as it was, except the client folder copy, which has gone.
+        self.assertEqual(item["kind"], config.KIND_BANK_STATEMENT)
+        self.assertIsNone(item["client_copy"])
+        self.assertIsNotNone(before["client_copy"])
+        # The archive copy is kept, so its address is still true.
+        self.assertTrue(Path(archive).is_file())
+        self.assertEqual(item["archive_path"], before["archive_path"])
+
+    def test_the_removal_is_recorded_as_a_publish(self):
+        doc = self.arrive_bank()
+        self.write_note(self.delete_note(doc))
+        self.poll()
+        landed = [e for e in Repository().list_publish_events(doc)
+                  if e["outcome"] == "published"]
+        self.assertEqual(len(landed), 2)
+
+    def test_the_removal_logs_why_it_republished(self):
+        doc = self.arrive_bank()
+        self.write_note(self.delete_note(doc))
+        with self.assertLogs("worker.publish", level="INFO") as log:
+            self.poll()
+        self.assertFalse([m for m in log.output if m.startswith("WARNING")], log.output)
+        self.assertTrue(any(doc in m and "republished: the document was removed" in m
+                            for m in log.output), log.output)
+
+    def test_the_same_delete_twice_publishes_once(self):
+        doc = self.arrive_bank()
+        self.write_note(self.delete_note(doc), "a.json")
+        self.poll()
+        self.write_note(self.delete_note(doc), "b.json")
+        self.poll()
+        landed = [e for e in Repository().list_publish_events(doc)
+                  if e["outcome"] == "published"]
+        self.assertEqual(len(landed), 2)
+
+    def test_a_delete_that_is_not_applied_publishes_nothing(self):
+        self.write_note(self.delete_note("no-such-document"))
+        self.poll()
+        self.assertNotIn("no-such-document", exchange_items())
+        self.assertTrue(self.failed_notes())
+
+    def test_a_document_made_a_receipt_says_removed_and_keeps_kind_receipt(self):
+        """~~The brief: do not change that route.~~ **Paul, 2026-11-30: one
+        signal.** The row leaves the tab, so `removed` is true, and `kind`
+        `receipt` stays as the record of what it became."""
+        doc = self.arrive_bank()
+        self.write_note(note(doc, kind=config.KIND_RECEIPT))
+        self.poll()
+        item = exchange_items()[doc]
+        self.assertEqual(item["kind"], config.KIND_RECEIPT)
+        self.assertIs(item["removed"], True)
+
 
 class TheExchangeFolderTest(StageOneTestCase):
     """Paul's instruction of 2026-11-27. An Attachment item lands in

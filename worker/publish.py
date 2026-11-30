@@ -573,6 +573,10 @@ REPUBLISH_FILE_REPLACED = "the file was replaced"
 #: kind that does not replace republishes the document, or the receipt it
 #: became, under the id it already had.
 REPUBLISH_KIND_CHANGED = "the kind was changed"
+#: 2026-11-30, `PROMPT_claude_code_2026-11-30_deleted_document_item.md`. A
+#: document's row was removed and its item is published once more, saying so,
+#: so IntelliBooks Desktop takes it off the Documents tab.
+REPUBLISH_REMOVED = "the document was removed"
 
 
 def _warn_if_already_published(repo, receipt_id, destination,

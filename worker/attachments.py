@@ -26,8 +26,11 @@ Four places, named separately, and the word "store" is not used:
 
 One JSON file per document, `Intellibills\Incoming\Attachments\{document_id}.json`,
 Paul's answer of 2026-11-26. **Republished whenever the document changes**, so
-Desktop upserts by `document_id`. Keys are in `ITEM_KEYS` and are written out
-field by field in `2026-11-27_REPORT_claude_code_attachments_stage_one.md`.
+Desktop upserts by `document_id`. **The keys are `item_for()`'s**, plus
+`archive_path` and `image_media_type` from `publish.build_item()`. ~~Keys are in
+`ITEM_KEYS`~~, deleted 2026-11-30: a hand-kept copy nothing read. They were
+written out field by field in `2026-11-27_REPORT_claude_code_attachments_stage_one.md`,
+and `removed` was added on 2026-11-30.
 
 ## Review is a state and not a kind
 
@@ -59,19 +62,18 @@ from worker.filing import (
     platform_label,
     statement_destination,
 )
-from worker.publish import REPUBLISH_FILE_REPLACED, REPUBLISH_KIND_CHANGED, publish_receipt
+from worker.publish import (
+    REPUBLISH_FILE_REPLACED,
+    REPUBLISH_KIND_CHANGED,
+    REPUBLISH_REMOVED,
+    publish_receipt,
+)
 
 logger = logging.getLogger(__name__)
 
-#: The keys of a published Attachment item. The item contract, in one place.
-ITEM_KEYS = (
-    "schema", "document_id", "kind", "client_id", "firm_id", "source",
-    "original_filename", "received_at", "platform", "week_ending",
-    "needs_review", "review_reasons", "client_copy", "email_from",
-    "email_subject", "replaces_receipt", "published_at",
-    # Added by publish.build_item(): where the document is, and what it is.
-    "archive_path", "image_media_type",
-)
+# ~~ITEM_KEYS~~ deleted 2026-11-30, Paul's decision. It was a second copy of
+# `item_for()`'s keys kept by hand, and nothing read it. The item contract is
+# `item_for()` itself, plus the two keys `publish.build_item()` adds.
 ITEM_SCHEMA = 1
 
 # Review reasons, worded for the person reading the Documents tab.
@@ -485,7 +487,7 @@ def _client_copy(record: dict) -> Optional[str]:
     return "\\".join(relative.parts)
 
 
-def item_for(record: dict, replaces_receipt: bool = False) -> dict:
+def item_for(record: dict, replaces_receipt: bool = False, removed: bool = False) -> dict:
     """The item's own keys, before `build_item()` adds the address and type."""
     try:
         reasons = json.loads(record.get("review_reasons") or "[]")
@@ -509,11 +511,12 @@ def item_for(record: dict, replaces_receipt: bool = False) -> dict:
         "email_subject": record.get("email_subject"),
         "replaces_receipt": bool(replaces_receipt),
         "published_at": _now(),
+        "removed": bool(removed),
     }
 
 
 def _publish(repo, record: dict, replaces_receipt: bool = False,
-             republish_reason: Optional[str] = None) -> bool:
+             republish_reason: Optional[str] = None, removed: bool = False) -> bool:
     """Write the item and record the attempt. **Never raises.**
 
     **Through `publish_receipt()`, the one function that writes an item**, held
@@ -529,7 +532,7 @@ def _publish(repo, record: dict, replaces_receipt: bool = False,
         directory.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         logger.error(f"cannot make {directory} to publish {document_id}: {error}")
-    return publish_receipt(repo, document_id, item_for(record, replaces_receipt),
+    return publish_receipt(repo, document_id, item_for(record, replaces_receipt, removed),
                            Path(record["file_path"]), directory=directory,
                            destination=config.ATTACHMENTS_DESTINATION,
                            republish_reason=republish_reason)
@@ -561,12 +564,50 @@ def publish_missing(repo) -> int:
     return landed
 
 
+def publish_removed(repo, record: dict) -> bool:
+    """The item for a document whose row has just been removed: `removed`
+    true, so IntelliBooks Desktop takes its row off the Documents tab.
+    2026-11-30, `PROMPT_claude_code_2026-11-30_deleted_document_item.md`.
+
+    **Through `item_for()`, not beside it**, so a removal has the same shape
+    as every other item and the contract stays in one function. `record` is the
+    row as it was, read before it was removed, which is the only place its
+    values still exist.
+
+    **What it carries honestly and what it cannot.** `document_id` and
+    `client_id`, which are what Desktop finds the row by and checks the client
+    with, and every other value as the row last held it. `client_copy` is
+    null, because that copy has been deleted or is no longer the document's:
+    `filed_path` is cleared before the item is built. `archive_path` is still
+    true, because the archive copy is never deleted. **It cannot carry a
+    current state**: there is no row any more, so nothing it says can be read
+    back afterwards except from the event that removed it.
+
+    **Called wherever a document row is removed without the id living on**:
+    Delete on the Documents tab, a `discarded` note for a document, D29, and
+    the converted id in a change of kind into a week already filed, D28. Not a
+    document made a receipt, which publishes `kind` `receipt` through
+    `publish_receipt_moved()` below, **and from Paul's decision of 2026-11-30
+    that item says `removed` true as well**, so `removed` is the one signal
+    that a row leaves the tab and `kind` only ever names a kind.
+
+    Never raises, as `_publish()` never does. If the archive copy were
+    missing, `build_item()` refuses and a `failed` row says why; nothing
+    retries it, because `publish_missing()` sweeps rows that exist.
+    """
+    return _publish(repo, dict(record, filed_path=None),
+                    republish_reason=REPUBLISH_REMOVED, removed=True)
+
+
 def publish_receipt_moved(repo, record: dict) -> bool:
     """The item for a document that has become a receipt: `kind` `receipt`, so
     Desktop drops it from the Documents tab. The receipt publishes itself."""
     return _publish(repo, dict(record, kind=config.KIND_RECEIPT, needs_review=0,
                                review_reasons="[]", filed_path=None),
-                    republish_reason=REPUBLISH_KIND_CHANGED)
+                    republish_reason=REPUBLISH_KIND_CHANGED,
+                    # Paul, 2026-11-30: one signal. The row leaves the tab,
+                    # so `removed` says so; `kind` records what it became.
+                    removed=True)
 
 
 # --- The automatic retry ------------------------------------------------------
@@ -863,6 +904,9 @@ def _change_into_a_week_already_filed(repo, record: dict, parsed: ChangeKindNote
                              dict(detail, replaced_into=recorded.document_id,
                                   filed_path=None),
                              parsed.resolved_at, act=ACT_KIND_CHANGED)
+    # Desktop holds a row under the converted id, and the kept row's item does
+    # not name it, so without this it would stay on the Documents tab for ever.
+    publish_removed(repo, record)
     return ChangeKindOutcome(
         config.CHANGE_KIND_ACTION, document_id,
         f"Changed to {parsed.kind}. The week was already filed as document "
@@ -965,6 +1009,7 @@ def apply_delete_note(repo, note: dict) -> ChangeKindOutcome:
         repo.remove_document_row(record["table"], document_id,
                                  {"before": record, "client_copy_deleted": removed},
                                  resolved_at, act=ACT_DELETED)
+        publish_removed(repo, record)
         logger.info(f"Attachment {document_id} deleted; archive copy kept at "
                     f"{record['file_path']}")
         return ChangeKindOutcome(config.ATTACHMENT_DELETED_ACTION, document_id,

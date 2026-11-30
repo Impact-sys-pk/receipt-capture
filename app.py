@@ -46,7 +46,7 @@ from worker.filing import (
     file_review,
     make_enriched_sidecar,
 )
-from worker.publish import extra_for, publish_receipt
+from worker.publish import REPUBLISH_KIND_CHANGED, extra_for, publish_receipt
 from worker import attachments, classification, client_folders_guard
 from worker.classification import ClassifierUnavailable
 from worker.storage.store import compute_hash, is_supported, save_file, save_inbox_file
@@ -456,7 +456,10 @@ def _change_to_receipt(repo, engine, extractor, stats, run_id, pipeline_version)
             source=record["source"], message_id=record["message_id"],
             attachment_id=None, file_hash=None, asserted_values=None, repo=repo,
             categorisation_engine=engine, stats=stats, run_id=run_id,
-            pipeline_version=pipeline_version)
+            pipeline_version=pipeline_version,
+            # D26 extended, 2026-11-30: this id was published as a document,
+            # so the receipt's item is a republish and says why.
+            republish_reason=REPUBLISH_KIND_CHANGED)
         try:
             extraction = extract_with_transient_retry(extractor, file_path, record["filename"])
             status, _filed = process_extraction_result(extraction=extraction, **arguments)

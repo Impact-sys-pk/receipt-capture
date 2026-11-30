@@ -568,6 +568,11 @@ def _record(repo, receipt_id, destination, outcome, created_at,
 #: one reason a caller passes today: D21a replaced a week's file and the kept
 #: document is published again so the item names the newer file.
 REPUBLISH_FILE_REPLACED = "the file was replaced"
+#: D26 extended, Paul, 2026-11-30, flag F3 of
+#: `2026-11-30_REPORT_claude_code_attach_pointer_and_replace.md`. A change of
+#: kind that does not replace republishes the document, or the receipt it
+#: became, under the id it already had.
+REPUBLISH_KIND_CHANGED = "the kind was changed"
 
 
 def _warn_if_already_published(repo, receipt_id, destination,

@@ -59,7 +59,7 @@ from worker.filing import (
     platform_label,
     statement_destination,
 )
-from worker.publish import REPUBLISH_FILE_REPLACED, publish_receipt
+from worker.publish import REPUBLISH_FILE_REPLACED, REPUBLISH_KIND_CHANGED, publish_receipt
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +186,8 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
                       file_hash: str, file_path, email_subject=None, email_from=None,
                       email_received_at=None, platform=None, week_ending=None,
                       review_reasons=(), replaces_receipt: bool = False,
-                      existing_copy=None, replace_same_week: bool = False) -> Recorded:
+                      existing_copy=None, replace_same_week: bool = False,
+                      republish_reason: Optional[str] = None) -> Recorded:
     """Record one arriving Attachment, copy it into the client folder, publish it.
 
     The document is already in the archive at `file_path`. **The client folder
@@ -211,6 +212,10 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
     `reclassify_failed_receipt()` and `_receipt_to_attachment()`. The row
     already filed survives. A change of kind on a document already recorded
     goes through `_change_into_a_week_already_filed()` instead.
+
+    `republish_reason`, D26 extended: passed by the two receipt conversions,
+    whose id has usually landed already as a receipt, so the document's item
+    is a republish. Not used where the week is replaced, which says so itself.
     """
     def place(dest: Path) -> None:
         if existing_copy and Path(existing_copy).is_file():
@@ -253,7 +258,8 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
             repo.save_attachment_event(document_id, ACT_RECORDED,
                                        dict(record, table="statements"))
             logger.info(f"App Statement filed: {document_id} {dest}")
-            publish_document(repo, document_id, replaces_receipt=replaces_receipt)
+            publish_document(repo, document_id, replaces_receipt=replaces_receipt,
+                             republish_reason=republish_reason)
             return Recorded(document_id, "statements", kind, False)
     elif folder:
         dest = attachment_destination(folder, kind, filename)
@@ -267,7 +273,8 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
     repo.save_attachment_event(document_id, ACT_RECORDED, dict(record, table="attachments"))
     logger.info(f"Attachment recorded: {document_id} {kind}"
                 f"{' marked for review: ' + '; '.join(reasons) if reasons else ''}")
-    publish_document(repo, document_id, replaces_receipt=replaces_receipt)
+    publish_document(repo, document_id, replaces_receipt=replaces_receipt,
+                     republish_reason=republish_reason)
     return Recorded(document_id, "attachments", kind, bool(reasons))
 
 
@@ -558,7 +565,8 @@ def publish_receipt_moved(repo, record: dict) -> bool:
     """The item for a document that has become a receipt: `kind` `receipt`, so
     Desktop drops it from the Documents tab. The receipt publishes itself."""
     return _publish(repo, dict(record, kind=config.KIND_RECEIPT, needs_review=0,
-                               review_reasons="[]", filed_path=None))
+                               review_reasons="[]", filed_path=None),
+                    republish_reason=REPUBLISH_KIND_CHANGED)
 
 
 # --- The automatic retry ------------------------------------------------------
@@ -591,7 +599,7 @@ def reclassify_failed_receipt(repo, receipt: dict, classification) -> Recorded |
             email_received_at=receipt.get("email_received_at"),
             platform=classification.platform,
             review_reasons=classification.review_reasons, replaces_receipt=True,
-            replace_same_week=True)
+            replace_same_week=True, republish_reason=REPUBLISH_KIND_CHANGED)
     repo.update_receipt_status(receipt_id, config.RECLASSIFIED_STATUS)
     return recorded
 
@@ -798,7 +806,7 @@ def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
                                        dict(detail, filed_path=None if dest is None else str(dest)),
                                        parsed.resolved_at)
 
-    publish_document(repo, document_id)
+    publish_document(repo, document_id, republish_reason=REPUBLISH_KIND_CHANGED)
     return ChangeKindOutcome(config.CHANGE_KIND_ACTION, document_id,
                              f"Changed to {parsed.kind}.")
 
@@ -897,7 +905,8 @@ def _receipt_to_attachment(repo, receipt: dict, parsed: ChangeKindNote) -> Chang
         email_from=receipt.get("email_from"),
         email_received_at=receipt.get("email_received_at"),
         platform=parsed.platform, week_ending=parsed.week_ending,
-        replaces_receipt=True, existing_copy=existing_copy, replace_same_week=True)
+        replaces_receipt=True, existing_copy=existing_copy, replace_same_week=True,
+        republish_reason=REPUBLISH_KIND_CHANGED)
     repo.update_receipt_status(document_id, config.RECLASSIFIED_STATUS)
     if existing_copy:
         repo.clear_receipt_filed_path(document_id)

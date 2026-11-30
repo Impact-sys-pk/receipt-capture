@@ -307,9 +307,15 @@ def process_extraction_result(
     run_id: str = None,
     pipeline_version: str = None,
     raised_note: str = None,
+    republish_reason: str = None,
 ) -> tuple:
     """
     Shared extraction processing pipeline: validate → duplicate-check → categorise → file.
+
+    **`republish_reason` is set only by `_change_to_receipt()` in `app.py`**,
+    D26 extended, 2026-11-30: that receipt's id was published before as a
+    document, so its item here is a republish and says the kind was changed.
+    Every other caller leaves it None and keeps `publish_receipt()`'s WARNING.
 
     **`raised_note` is set only for an extraction that raised.** 2026-11-15,
     brief `PROMPT_claude_code_2026-11-15_a_raised_extraction_must_not_vanish.md`.
@@ -674,6 +680,10 @@ def process_extraction_result(
                         # Item 55. None, published as null, on every
                         # receipt that was not referred.
                         capital_item=capital_item),
+        # D26 extended, 2026-11-30. None on every route but a document made a
+        # receipt by a change of kind, so every other republish keeps the
+        # auto-retry WARNING word for word.
+        republish_reason=republish_reason,
     )
 
     # The copy into the firm's client folder, on a successful publish and on

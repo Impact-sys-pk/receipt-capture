@@ -478,10 +478,163 @@ class TheResolutionServiceCallIsUntouchedTest(unittest.TestCase):
         self.assertTrue(service, found)
         self.assertTrue(all(not passes for *_x, passes in service), service)
         passing = sorted({(f[0], f[1], f[2]) for f in found if f[3]})
-        self.assertEqual(passing, [("attachments.py", "_publish", "publish_receipt"),
+        # D26 extended, 2026-11-30: a change of kind passes "the kind was
+        # changed" at the end of `_apply()`, through `record_attachment()` for
+        # the two receipt conversions, in `publish_receipt_moved()`, and
+        # through `process_extraction_result()`, whose keyword carries the
+        # caller's value and is None on every route but `_change_to_receipt()`.
+        self.assertEqual(passing, [("attachments.py", "_apply", "publish_document"),
+                                   ("attachments.py", "_publish", "publish_receipt"),
                                    ("attachments.py", "_replace_statement", "publish_document"),
-                                   ("attachments.py", "publish_document", "_publish")],
+                                   ("attachments.py", "publish_document", "_publish"),
+                                   ("attachments.py", "publish_receipt_moved", "_publish"),
+                                   ("attachments.py", "record_attachment", "publish_document"),
+                                   ("extraction_pipeline.py", "process_extraction_result",
+                                    "publish_receipt")],
                          passing)
+
+    def test_only_the_change_to_receipt_route_gives_the_receipt_pipeline_a_reason(self):
+        """`process_extraction_result()` has many callers in `app.py` and the
+        reason reaches it through an `arguments` dict, which the test above
+        cannot see. So every `republish_reason` keyword in `app.py`, with the
+        function it sits in: one, in `_change_to_receipt()`."""
+        tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
+        found = []
+        # The top-level function a keyword sits in, by line span.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.keyword) and node.arg == "republish_reason":
+                owner = [f.name for f in ast.walk(tree)
+                         if isinstance(f, ast.FunctionDef) and f.lineno <= node.value.lineno
+                         <= f.end_lineno and f.col_offset == 0]
+                found.append((owner, ast.unparse(node.value)))
+        self.assertEqual(found, [(["_change_to_receipt"], "REPUBLISH_KIND_CHANGED")], found)
+
+
+class AChangeOfKindLogsTheChangeOfKindTest(PollTestCase):
+    """D26 extended, Paul, 2026-11-30, flag F3 of
+    `2026-11-30_REPORT_claude_code_attach_pointer_and_replace.md`. A change of
+    kind that does not replace republishes with "the kind was changed", not the
+    auto-retry WARNING. **Every publish a change of kind makes**, enumerated by
+    reading the routes: the end of `_apply()`, `record_attachment()` from the
+    two receipt conversions, and both publishes of a document made a receipt."""
+
+    KIND = "republished: the kind was changed"
+
+    def kind_lines(self, log):
+        return [m for m in log.messages(logging.INFO, "worker.publish") if self.KIND in m]
+
+    def assert_said(self, log, document_id, times=1):
+        self.assertEqual(log.messages(logging.WARNING, "worker.publish"), [])
+        said = self.kind_lines(log)
+        self.assertEqual(len(said), times, log.messages(logging.INFO, "worker.publish"))
+        self.assertTrue(all(document_id in m for m in said), said)
+
+    def landed(self, receipt_id, destination=config.INTELLIBOOKS_DESTINATION):
+        """A receipt that reached the Receipts tab before it was converted."""
+        repo = Repository()
+        try:
+            repo.save_publish_event(event_id=f"e-{receipt_id}", receipt_id=receipt_id,
+                                    destination=destination, outcome=publish.PUBLISHED,
+                                    created_at="2026-11-30T09:00:00+00:00",
+                                    item_path="C:/x/item.json")
+        finally:
+            repo.close()
+
+    def test_a_document_changed_to_another_document_kind(self):
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            self.hand_over(message(SECOND_ID, "txn-second", "misc.pdf",
+                                   kind=config.KIND_OTHER_ATTACHMENT), CLEARER)
+            self.poll()
+            self.change_kind_note(SECOND_ID, config.KIND_BANK_STATEMENT)
+            with Capture() as log:
+                self.poll()
+            self.assert_said(log, SECOND_ID)
+
+    def test_a_statement_moved_to_a_week_not_yet_filed(self):
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            self.hand_over(statement_message(FIRST_ID, "txn-first", "a.pdf"), STATEMENT)
+            self.poll()
+            self.change_kind_note(FIRST_ID, config.KIND_APP_STATEMENT, "uber", LATER_WEEK)
+            with Capture() as log:
+                self.poll()
+            self.assert_said(log, FIRST_ID)
+
+    def test_a_receipt_changed_into_a_document(self):
+        """`_receipt_to_attachment()`. The id landed as a receipt, so the
+        document's item under the same id is a republish."""
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            self.hand_over(message(SECOND_ID, "txn-second", "misc.pdf"), CLEARER)
+            self.poll()
+            self.landed(SECOND_ID)
+            self.change_kind_note(SECOND_ID, config.KIND_OTHER_ATTACHMENT)
+            with Capture() as log:
+                self.poll()
+            self.assert_said(log, SECOND_ID)
+
+    def test_a_receipt_changed_into_an_app_statement_for_a_new_week(self):
+        """The `statements` branch of `record_attachment()`, which the test
+        above does not reach. Added after mutation K2 survived without it."""
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            self.hand_over(message(SECOND_ID, "txn-second", "uber-scan.pdf"), CLEARER)
+            self.poll()
+            self.landed(SECOND_ID)
+            self.change_kind_note(SECOND_ID, config.KIND_APP_STATEMENT, "uber", WEEK)
+            with Capture() as log:
+                self.poll()
+            self.assertEqual(len(self.table("SELECT * FROM statements")), 1)
+            self.assert_said(log, SECOND_ID)
+
+    def test_a_failed_receipt_the_retry_finds_is_a_document(self):
+        """`reclassify_failed_receipt()`. A failed receipt is published too,
+        amendment 293, so its document's item is a republish."""
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            archive = config.FILES_DIR / "CLIENT001" / "2026" / "11" / f"{SECOND_ID}_scan.pdf"
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            archive.write_bytes(CLEARER)
+            repo = Repository()
+            try:
+                repo.save_receipt(
+                    receipt_id=SECOND_ID, message_id="m-1", email_subject="s",
+                    email_from="a@b.c", email_received_at=None, filename="scan.pdf",
+                    file_path=archive, file_hash=compute_hash(CLEARER),
+                    firm_id=config.CLIENTS_BY_ID["CLIENT001"]["firm_id"],
+                    client_id="CLIENT001", source="email")
+                repo.update_receipt_status(SECOND_ID, "failed")
+            finally:
+                repo.close()
+            self.landed(SECOND_ID)
+            repo = Repository()
+            try:
+                classification = types.SimpleNamespace(
+                    kind=config.KIND_OTHER_ATTACHMENT, platform=None, review_reasons=[])
+                with Capture() as log:
+                    attachments.reclassify_failed_receipt(
+                        repo, repo.get_receipt(SECOND_ID), classification)
+            finally:
+                repo.close()
+            self.assert_said(log, SECOND_ID)
+
+    def test_a_document_made_a_receipt_says_so_at_both_publishes(self):
+        """The `kind` `receipt` item that drops it from the Documents tab, and
+        the receipt's own item from `process_extraction_result()`."""
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            self.hand_over(message(SECOND_ID, "txn-second", "misc.pdf",
+                                   kind=config.KIND_OTHER_ATTACHMENT), CLEARER)
+            self.poll()
+            self.change_kind_note(SECOND_ID, config.KIND_RECEIPT)
+            with Capture() as log:
+                self.poll()
+            self.assertEqual(self.resolution_names("failed"), [])
+            self.assert_said(log, SECOND_ID, times=2)
+
+    def test_a_first_publish_of_a_new_document_still_says_nothing(self):
+        with TempEnvironment(), trigger(config.CLIENT_COPY_AT_POST):
+            with Capture() as log:
+                self.hand_over(message(SECOND_ID, "txn-second", "misc.pdf",
+                                       kind=config.KIND_OTHER_ATTACHMENT), CLEARER)
+                self.poll()
+            self.assertEqual(self.kind_lines(log), [])
+            self.assertEqual(log.messages(logging.WARNING, "worker.publish"), [])
 
 
 # ---------------------------------------------------------------------------

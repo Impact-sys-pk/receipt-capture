@@ -794,6 +794,13 @@ class TheSweepsTest(AttachedTestCase):
             # delivery log gets none, whatever its status. It is a one-off
             # migration, not a sweep: nothing in the poll calls it.
             "_plan_deliveries",
+            # **Finds it, and is meant to.** `backfill_2026_11_30_app_statements.py`,
+            # added 2026-11-30, D14a. It reads this client's receipts holding
+            # one file's bytes, any status, and requires exactly one carrying
+            # the marker: an attached Uber statement is what it backfills a
+            # `statements` row for. One-off, run by hand, nothing in the poll
+            # calls it, and its dry run opens the database `mode=ro`.
+            "_receipts_holding_bytes",
         }
         found = set()
         for path in tracked_python_files():

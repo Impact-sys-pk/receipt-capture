@@ -404,7 +404,7 @@ def _record_email_attachment(repo, stats, run_id, *, document_id, result, client
         filename=filename, file_hash=file_hash, file_path=file_path,
         email_subject=subject, email_from=email_from,
         email_received_at=_iso_utc(received_at), platform=result.platform,
-        review_reasons=result.review_reasons)
+        review_reasons=result.review_reasons, replace_same_week=True)
     _log_receipt(document_id, message_id, filename, "attachment_recorded",
                  firm_id=firm_id, run_id=run_id)
     repo.mark_processed(message_id, att_id, file_hash, document_id, firm_id)
@@ -2317,7 +2317,8 @@ def process_once():
                         file_path=store_path,
                         email_received_at=_iso_utc_from_mtime(intake.source_path),
                         platform=intake.statement_metadata.get("platform") or None,
-                        week_ending=intake.statement_metadata.get("week_ending") or None)
+                        week_ending=intake.statement_metadata.get("week_ending") or None,
+                        replace_same_week=True)
                     if recorded.marked_for_review:
                         logger.warning(f"App Statement marked for review: {intake.filename}")
                         stats["review_flags_issued"] += 1
@@ -2424,7 +2425,8 @@ def process_once():
                         filename=intake.filename, file_hash=intake.file_hash,
                         file_path=store_path,
                         email_received_at=_iso_utc_from_mtime(intake.source_path),
-                        platform=result.platform, review_reasons=result.review_reasons)
+                        platform=result.platform, review_reasons=result.review_reasons,
+                        replace_same_week=True)
                     _log_receipt(receipt_id, f"{intake.source}:{intake.original_name}",
                                  intake.filename, "attachment_recorded",
                                  firm_id=receipt_firm_id, run_id=run_id)

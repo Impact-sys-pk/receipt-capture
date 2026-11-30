@@ -328,6 +328,36 @@ class DuplicatesTest(StageOneTestCase):
         self.routes.email_attachment(message_id="second", names=("weekly.pdf",), data=pdf)
         self.assertEqual(len(table("statements")), 1)
 
+    def two_downloads_of_one_uber_week(self, route):
+        """D21a of `2026-11-29_NOTE_client_folder_structure.md`, Paul, 2026-11-30:
+        a different file for a week already filed replaces the first, on every
+        arrival route. `uber_pdf()` twice is two different files for one week."""
+        self.use(FakeClassifier({"weekly.pdf": uber(), "weekly2.pdf": uber()}))
+        first, second = uber_pdf(), uber_pdf()
+        self.assertNotEqual(first, second)
+        if route == "email":
+            self.routes.email_attachment(message_id="first", names=("weekly.pdf",),
+                                         data=first)
+        else:
+            self.drive(route, "weekly.pdf", data=first)
+        (kept,) = table("statements")
+        if route == "email":
+            self.routes.email_attachment(message_id="second", names=("weekly2.pdf",),
+                                         data=second)
+        else:
+            self.drive(route, "weekly2.pdf", data=second)
+        (row,) = table("statements")
+        self.assertEqual(row["statement_id"], kept["statement_id"])
+        self.assertEqual(Path(row["file_path"]).read_bytes(), second)
+        self.assertEqual(client_files("App Statements"),
+                         ["2026-27/Uber/Uber_2026-04-12.pdf"])
+
+    def test_two_downloads_of_one_uber_week_by_email_are_one_row(self):
+        self.two_downloads_of_one_uber_week("email")
+
+    def test_two_downloads_of_one_uber_week_by_the_folder_are_one_row(self):
+        self.two_downloads_of_one_uber_week("folder")
+
 
 class WhenTheClassifierCannotAnswerTest(StageOneTestCase):
     """Paul's decision of 2026-11-27: the document waits where it is, and the

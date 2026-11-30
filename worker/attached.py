@@ -92,7 +92,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import config
-from worker.attachments import find_document, record_attachment
+from worker.attachments import (
+    POINTED_SAME_BYTES,
+    point_document,
+    record_attachment,
+    resolve_document,
+)
 from worker.storage.store import compute_hash, is_supported, save_inbox_file
 from worker.validation.rules import unreadable_year, unreadable_year_reason
 
@@ -420,8 +425,9 @@ def record_attached_document(repo, message: AttachedMessage,
 
     if message.kind:
         # D10. The same idempotency for a document that filed as an App
-        # Statement or an Attachment: the id Desktop minted is the row's id.
-        recorded = find_document(repo, message.receipt_id)
+        # Statement or an Attachment: the id Desktop minted is the row's id,
+        # or from D21a and D21c the id was pointed at the document it became.
+        recorded = resolve_document(repo, message.receipt_id)
         if recorded:
             logger.info(
                 "the document for transaction %s is already recorded as %s %s, "
@@ -529,13 +535,27 @@ def _record_kinded_document(repo, message: AttachedMessage, client: Dict[str, An
     week and is already written. The transaction id survives on the
     `recorded` event's `message_id`.
 
-    **The same bytes already recorded for this client are refused**, by the two
-    checks every other caller of `record_attachment()` makes first, in
+    **The same bytes already recorded for this client are not filed twice**, by
+    the two checks every other caller of `record_attachment()` makes first, in
     `_plan_email_attachments()`'s order: a receipt whose status is in
     `config.HASH_DUPLICATE_STATUSES`, then an App Statement or Attachment.
-    Nothing on this route checked a hash before. Refused rather than skipped,
-    so the message lands in `failed\\` with the reason and Paul sees it: the
-    transaction in Desktop names an id this pipeline has not recorded.
+
+    - **Bytes that are a receipt are refused**, and the message lands in
+      `failed\\` with the reason. D21c does not reach them: it is about the
+      document already filed, and pointing a document id at a receipt would put
+      a receipt where a document is expected.
+    - ~~Bytes that are already a document are refused the same way~~ **Bytes
+      that are already an App Statement or Attachment: logged at WARNING, and
+      the arriving id is pointed at that document.** D21c, Paul, 2026-11-30.
+      IntelliBooks Desktop minted the id and put it on the bank line before
+      this pipeline saw the message, so a refusal left the line naming an id
+      with no record and the `attached` note at Post then failed as well: one
+      mistake, two files in failed folders. **Nothing is archived** for the
+      second copy, because the archive already holds those bytes, and the
+      message and the document go to `processed\\` as any recorded one does.
+
+    **A different file for a week already filed replaces the first**, D21a,
+    which is `record_attachment()`'s, with `replace_same_week`.
     """
     file_hash = compute_hash(data)
     blocker = repo.find_blocker_by_hash(file_hash, message.client_id)
@@ -547,10 +567,21 @@ def _record_kinded_document(repo, message: AttachedMessage, client: Dict[str, An
                     "so no second copy is filed"))
     already = repo.find_document_by_hash(file_hash, message.client_id)
     if already:
-        return AttachedOutcome(
-            recorded=False, receipt_id=message.receipt_id,
-            reason=(f"these bytes are already document {already} for client "
-                    f"{message.client_id}, so no second copy is filed"))
+        point_document(repo, message.receipt_id, already, POINTED_SAME_BYTES, {
+            "message_id": f"{MESSAGE_ID_PREFIX}:{message.transaction_id}",
+            "source": ATTACHED_ROW_SOURCE, "filename": message.filename,
+            "file_hash": file_hash, "file_path": None})
+        target = resolve_document(repo, already) or {}
+        logger.warning(
+            "document %s attached to transaction %s for client %s has the same "
+            "bytes as document %s, already filed at %s, so no second copy is "
+            "filed. Id %s now points at %s, so the bank line finds it",
+            message.receipt_id, message.transaction_id, message.client_id,
+            already, target.get("filed_path") or "no client folder copy",
+            message.receipt_id, already)
+        return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
+                               stored_path=Path(target["file_path"])
+                               if target.get("file_path") else None)
 
     stored = save_inbox_file(message.receipt_id, message.client_id, document)
     recorded = record_attachment(
@@ -559,12 +590,15 @@ def _record_kinded_document(repo, message: AttachedMessage, client: Dict[str, An
         source=ATTACHED_ROW_SOURCE,
         message_id=f"{MESSAGE_ID_PREFIX}:{message.transaction_id}",
         filename=message.filename, file_hash=file_hash, file_path=stored,
-        platform=message.platform, week_ending=message.week_ending)
+        platform=message.platform, week_ending=message.week_ending,
+        replace_same_week=True)
     logger.info(
         "document %s attached to transaction %s for client %s recorded as %s "
-        "in %s, archived at %s",
+        "in %s, archived at %s%s",
         message.receipt_id, message.transaction_id, message.client_id,
-        message.kind, recorded.table, stored)
+        message.kind, recorded.table, stored,
+        f", replacing the file of document {recorded.document_id}"
+        if recorded.replaced_by else "")
     return AttachedOutcome(recorded=True, receipt_id=message.receipt_id,
                            stored_path=stored)
 

@@ -1759,6 +1759,40 @@ class Repository:
              statement_id))
         self._conn.commit()
 
+    def find_statements_for_week(self, client_id: str, platform: str,
+                                 week_ending: str) -> list[str]:
+        """This client's App Statements for one platform and week, oldest first.
+
+        D21a of `2026-11-29_NOTE_client_folder_structure.md`, Paul, 2026-11-30:
+        a second file for a week already filed replaces the first, so the week
+        is looked up rather than the bytes. **The platform is compared without
+        case**: `statements.platform` is stored lowercase by every writer that
+        validates it, and the capture app's sidecar is trusted as it comes.
+        """
+        return [r["statement_id"] for r in self._conn.execute(
+            "SELECT statement_id FROM statements WHERE client_id = ? "
+            "AND lower(platform) = lower(?) AND week_ending = ? "
+            "ORDER BY created_at, rowid", (client_id, platform, week_ending))]
+
+    def replace_statement_file(self, statement_id: str, *, source: str, file_hash: str,
+                               file_path, filed_path, event_detail: dict) -> None:
+        """Point one `statements` row at a newer file for the same week. D21a.
+
+        **The id is kept**, because a bank transaction's `docId` in IntelliBooks
+        Desktop names it. `client_id`, `platform`, `week_ending`, `status` and
+        `created_at` are kept too: the week is what made it the same statement.
+        **One transaction** with the `replaced` event, which holds the row as
+        it was, so the old archive copy can always be found from it.
+        """
+        with self._conn:
+            self._conn.execute(
+                "UPDATE statements SET source = ?, file_hash = ?, file_path = ?, "
+                "filed_path = ? WHERE statement_id = ?",
+                (source, file_hash, str(file_path),
+                 None if filed_path is None else str(filed_path), statement_id))
+            self.save_attachment_event(statement_id, "replaced", event_detail,
+                                       None, commit=False)
+
     def find_document_by_hash(self, file_hash: str, client_id: str) -> Optional[str]:
         """This client's App Statement or Attachment with these bytes, if any.
 

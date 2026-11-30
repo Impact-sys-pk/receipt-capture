@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import config
 from worker import attached, london_time, mapping_notes, note_fields, receipt_rules
-from worker.attachments import find_document
+from worker.attachments import resolve_document
 from worker.categorisation.chart import get_chart_accounts_for_client
 from worker.client_copy import (
     REMOVAL_ALREADY_GONE,
@@ -3152,15 +3152,22 @@ def _attached_note_for_a_document(repo, note: ResolutionNote) -> Optional[Resolu
     transactions would reach `_apply_attached_note()`, find `filed_path`
     empty, and write the receipt-style copy back into the receipts folder:
     the duplicate D10 removes. Measured red the same day.
+
+    **An id pointed at another document is answered too**, D21a and D21c of
+    2026-11-30: the same bytes attached again, or a newer file that replaced a
+    week already filed. `resolve_document()` follows the pointer, and the log
+    names both ids.
     """
-    document = find_document(repo, note.receipt_id) if note.receipt_id else None
+    document = resolve_document(repo, note.receipt_id) if note.receipt_id else None
     if document is None:
         return None
+    pointed = (f", through document {document['attachment_id']}, which this id "
+               "was pointed at" if document["attachment_id"] != note.receipt_id else "")
     logger.info(
         "IntelliBooks Desktop says document %s is attached to a transaction. "
-        "It is filed as an %s in %s, and its client folder copy was written "
+        "It is filed as an %s in %s%s, and its client folder copy was written "
         "when it arrived, at %s, so this note has nothing left to do",
-        note.receipt_id, document["kind"], document["table"],
+        note.receipt_id, document["kind"], document["table"], pointed,
         document.get("filed_path") or "no client folder copy")
     return ResolutionOutcome(
         outcome=ATTACHED_ACTION, receipt_id=note.receipt_id,

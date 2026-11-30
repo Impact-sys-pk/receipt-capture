@@ -56,6 +56,7 @@ from worker.filing import (
     attachment_destination,
     determine_tax_year,
     get_client_directory,
+    platform_label,
     statement_destination,
 )
 from worker.publish import publish_receipt
@@ -84,6 +85,17 @@ NO_WEEK = "the week ending of this App Statement is not known"
 ACT_CLASSIFIED = "classified"
 ACT_RECORDED = "recorded"
 ACT_KIND_CHANGED = "kind_changed"
+#: D21a. On the kept row: its file was replaced by a newer one for the same
+#: week. The detail is shaped as `recorded`'s, plus `before` and `replaced_by`,
+#: so `find_document()` reads the newer file's name and arrival off it.
+ACT_REPLACED = "replaced"
+#: D21a and D21c. On an id that has no row of its own: which document it now
+#: means. Written where a second document for a week replaced the first, and
+#: where the same bytes were attached again, so an id IntelliBooks Desktop
+#: already put on a bank line still finds the document. `resolve_document()`.
+ACT_POINTED = "pointed"
+POINTED_REPLACED = "replaced"
+POINTED_SAME_BYTES = "same_bytes"
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -134,6 +146,9 @@ class Recorded:
     table: str
     kind: str
     marked_for_review: bool
+    #: D21a. The id that arrived, where it replaced the file of `document_id`
+    #: rather than becoming a row of its own. None otherwise.
+    replaced_by: Optional[str] = None
 
     @property
     def outcome(self) -> str:
@@ -171,7 +186,7 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
                       file_hash: str, file_path, email_subject=None, email_from=None,
                       email_received_at=None, platform=None, week_ending=None,
                       review_reasons=(), replaces_receipt: bool = False,
-                      existing_copy=None) -> Recorded:
+                      existing_copy=None, replace_same_week: bool = False) -> Recorded:
     """Record one arriving Attachment, copy it into the client folder, publish it.
 
     The document is already in the archive at `file_path`. **The client folder
@@ -181,6 +196,16 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
     `existing_copy` is a client folder copy the document already has, a
     receipt's in `Receipts\\`. **It is moved rather than a second one made**,
     Paul's decision of 2026-11-27 for a receipt turned into an Attachment.
+
+    `replace_same_week`, D21a, Paul's decision of 2026-11-30: a complete App
+    Statement for a client, platform and week that already has a `statements`
+    row replaces that row's file rather than filing beside it as `-2`. See
+    `_replace_statement()`. **True from the four arrival routes only**, the
+    email and inbox routes in `app.py` and the attach route in
+    `worker\\attached.py`. The two routes that turn an existing receipt into a
+    document leave it False, because IntelliBooks Desktop holds that receipt
+    under the arriving id and an item published under the kept id would not
+    tell it to drop the receipt.
     """
     def place(dest: Path) -> None:
         if existing_copy and Path(existing_copy).is_file():
@@ -206,6 +231,11 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
         more, week_ending = _app_statement_reasons(folder, platform, week_ending, file_path)
         reasons.extend(more)
         record["week_ending"] = week_ending
+        if not reasons and replace_same_week:
+            kept = repo.find_statements_for_week(client_id, platform, week_ending)
+            if kept:
+                return _replace_statement(repo, kept, record, file_path, folder, place,
+                                          replaces_receipt)
         if not reasons:
             dest = statement_destination(folder, determine_tax_year(week_ending),
                                          platform, week_ending, file_path.suffix)
@@ -236,12 +266,129 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
     return Recorded(document_id, "attachments", kind, bool(reasons))
 
 
+def _replace_statement(repo, kept_ids: list, record: dict, file_path: Path,
+                       folder: str, place, replaces_receipt: bool) -> Recorded:
+    """A newer file for a week already filed replaces the first. D21a.
+
+    Paul's decision of 2026-11-30, `2026-11-29_NOTE_client_folder_structure.md`:
+    "If I had sent the same one in error, having one replace the other would
+    not be a problem. So we still only have one file."
+
+    **What happens, in this order, and why the order.**
+
+    1. The new file is copied into the client folder first, under a free name,
+       so a failure here leaves the old copy where it was and nothing changed.
+    2. The old client folder copy is deleted, as `remove_attachment_client_copy()`
+       deletes one. **The archive keeps both**: the old archive copy is never
+       touched, and the `replaced` event names it.
+    3. The new copy takes the plain `{Platform}_{week}` name if it is now free,
+       so the week reads as one file and not as a `-2` beside a gap.
+    4. The kept row is pointed at the new file, with the `replaced` event, in
+       one transaction. **It keeps its id**, which a bank line's `docId` names.
+    5. The arriving id is pointed at the kept row, so an id IntelliBooks
+       Desktop has already put on a bank line still finds the document.
+    6. The kept row's item is published again, so the Documents tab shows the
+       newer file under the same document.
+
+    **Logged at INFO, and nothing is marked for review**: a replacement is the
+    decided outcome and not a failure.
+    """
+    keep_id = kept_ids[0]
+    if len(kept_ids) > 1:
+        logger.warning(
+            f"{len(kept_ids)} App Statements already exist for {record['client_id']} "
+            f"{record['platform']} week ending {record['week_ending']}: {kept_ids}. "
+            f"The oldest, {keep_id}, is the one replaced")
+    old = repo.get_statement(keep_id)
+    # The row and the detail it was read through, without that detail's own
+    # `before`, so a week replaced many times does not nest every earlier one.
+    before = dict(old, recorded={k: v for k, v in _recorded_detail(repo, keep_id).items()
+                                 if k != "before"})
+    platform, week_ending = record["platform"], record["week_ending"]
+
+    def destination() -> Path:
+        return statement_destination(folder, determine_tax_year(week_ending),
+                                     platform, week_ending, file_path.suffix)
+
+    dest = destination()
+    place(dest)
+    old_copy = old.get("filed_path")
+    removed = None
+    if old_copy and Path(old_copy).is_file() and Path(old_copy) != dest:
+        os.remove(old_copy)
+        removed = old_copy
+    plain = dest.with_name(f"{platform_label(platform)}_{week_ending}{dest.suffix}")
+    if plain != dest and not plain.exists():
+        os.replace(dest, plain)
+        dest = plain
+
+    arriving_id = record["attachment_id"]
+    detail = dict(record, attachment_id=keep_id, filed_path=str(dest), needs_review=0,
+                  review_reasons="[]", table="statements", before=before,
+                  replaced_by=arriving_id, client_copy_deleted=removed)
+    repo.replace_statement_file(keep_id, source=record["source"],
+                                file_hash=record["file_hash"], file_path=file_path,
+                                filed_path=dest, event_detail=detail)
+    point_document(repo, arriving_id, keep_id, POINTED_REPLACED, record)
+    logger.info(
+        f"App Statement replaced: {record['client_id']} {platform} week ending "
+        f"{week_ending}. Document {keep_id} now holds {file_path.name}, filed at "
+        f"{dest}; the earlier copy {removed or '(none in the client folder)'} was "
+        f"removed and its archive copy {old['file_path']} is kept. Id {arriving_id} "
+        f"now points at {keep_id}")
+    publish_document(repo, keep_id, replaces_receipt=replaces_receipt)
+    return Recorded(keep_id, "statements", config.KIND_APP_STATEMENT, False,
+                    replaced_by=arriving_id)
+
+
+def point_document(repo, from_id: str, to_id: str, reason: str, detail: dict) -> None:
+    """Record that `from_id` now means document `to_id`. D21a and D21c.
+
+    An `attachment_events` row under `from_id`, which has no row of its own.
+    Append-only like every event, so the newest one is what it means.
+    """
+    repo.save_attachment_event(from_id, ACT_POINTED, {
+        "document_id": to_id, "reason": reason,
+        "message_id": detail.get("message_id"), "source": detail.get("source"),
+        "filename": detail.get("filename"), "file_hash": detail.get("file_hash"),
+        "file_path": None if detail.get("file_path") is None else str(detail["file_path"]),
+    })
+
+
+def resolve_document(repo, document_id: str) -> Optional[dict]:
+    """`find_document()`, or the document `document_id` was pointed at. D21c.
+
+    **One step and no further**: a pointer names a document with a row, so a
+    chain would mean a row that was later moved or deleted, and None is the
+    honest answer then. **Used where an id IntelliBooks Desktop minted is
+    looked up**: the attach route's idempotency and the `attached` note at
+    Post. `find_document()` itself does not follow pointers, so a delete or a
+    change of kind can only ever reach a document by its own id.
+    """
+    found = find_document(repo, document_id)
+    if found is not None:
+        return found
+    pointers = repo.list_attachment_events(document_id, ACT_POINTED)
+    if not pointers:
+        return None
+    try:
+        target = json.loads(pointers[-1]["detail_json"]).get("document_id")
+    except (ValueError, AttributeError):
+        return None
+    return find_document(repo, target) if target else None
+
+
 # --- Reading a document back, whichever table it is in ------------------------
 
 
 def _recorded_detail(repo, document_id: str) -> dict:
-    """The `recorded` event's detail, newest first, or {}."""
-    events = repo.list_attachment_events(document_id, ACT_RECORDED)
+    """The newest `recorded` or `replaced` event's detail, or {}.
+
+    ~~The `recorded` event's detail~~ `replaced` from D21a, because a replaced
+    row's filename, message and arrival are the newer file's.
+    """
+    events = [e for e in repo.list_attachment_events(document_id)
+              if e["act"] in (ACT_RECORDED, ACT_REPLACED)]
     if not events:
         return {}
     try:

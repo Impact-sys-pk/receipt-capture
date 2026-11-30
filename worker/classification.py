@@ -292,10 +292,22 @@ class HaikuClassifier:
         last = None
         for attempt in range(1, ATTEMPTS + 1):
             try:
+                # `temperature=0` was here from 2026-09-12 until 2026-11-30 and
+                # **the real SDK has never accepted it**: `anthropic` 2.14.0's
+                # `messages.create()` has no `temperature` and no `top_p`, read
+                # from `inspect.signature` on Paul's machine on 2026-11-30, so
+                # every real call raised TypeError and every document waited.
+                # It was carried here from amendment 340, which gave
+                # `temperature=0` and a fixed seed to the LAYER 5 OpenAI call
+                # that suggests an account code, for a real reason that stands:
+                # that call sampled at the API default and the probe returned
+                # two different codes for one supplier. **Two different things
+                # are called the classifier**, and the parameter does not cross
+                # between them. What constrains this answer is MAX_TOKENS and a
+                # prompt demanding JSON in one of four values.
                 message = client.messages.create(
                     model=self.model,
                     max_tokens=MAX_TOKENS,
-                    temperature=0,
                     messages=[{"role": "user", "content": [
                         block, {"type": "text", "text": PROMPT}]}],
                 )

@@ -786,6 +786,14 @@ class TheSweepsTest(AttachedTestCase):
             # calls it, it opens the database `mode=ro`, and it writes one text
             # file into `exports\`.
             "receipts_for_client",
+            # **Finds it, and is meant to.** `migrate_2026_11_29_client_folders.py`,
+            # added 2026-11-29, decision D16. It reads every receipt with a
+            # `filed_path` and no status filter, because a delivery line
+            # records where a document is, and an attached document's copy
+            # moved with the rest. A receipt with no line in its client's
+            # delivery log gets none, whatever its status. It is a one-off
+            # migration, not a sweep: nothing in the poll calls it.
+            "_plan_deliveries",
         }
         found = set()
         for path in tracked_python_files():

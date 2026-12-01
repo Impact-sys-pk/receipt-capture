@@ -54,8 +54,9 @@ KIND = config
 
 def uber_pdf(start="6 Apr 2026", end="13 Apr 2026") -> bytes:
     """A PDF carrying an Uber weekly statement's headline, so the period reader
-    has real text to read. The live phone app row for this week holds
-    2026-04-12."""
+    has real text to read. The pipeline labels it 2026-04-13, the Monday, D35.
+    The live phone app row for this week holds 2026-04-12, the Sunday, written
+    before D35 and left as it is."""
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), "Weekly Statement")
@@ -201,18 +202,19 @@ class EachOutcomeOverEachRouteTest(StageOneTestCase):
         self.assertEqual(client_files("Other Attachments"), ["mileage.pdf"])
 
     def check_uber(self, route):
-        """Sunday, Paul's decision of 2026-11-27: 6 to 13 April is 2026-04-12."""
+        """Monday, D35, Paul's decision of 2026-12-01: 6 to 13 April is
+        2026-04-13. ~~Sunday, Paul's decision of 2026-11-27: 2026-04-12.~~"""
         self.use(FakeClassifier({"weekly.pdf": uber()}))
         self.drive(route, "weekly.pdf", data=uber_pdf())
         self.assertEqual(self.extractor.calls, 0)
         self.assertEqual(table("attachments"), [])
         row, = table("statements")
-        self.assertEqual((row["platform"], row["week_ending"]), ("uber", "2026-04-12"))
+        self.assertEqual((row["platform"], row["week_ending"]), ("uber", "2026-04-13"))
         self.assertEqual(client_files("App Statements"),
-                         ["2026-27/Uber/Uber_2026-04-12.pdf"])
+                         ["2026-27/Uber/Uber_2026-04-13.pdf"])
         item = exchange_items()[row["statement_id"]]
         self.assertEqual(item["kind"], config.KIND_APP_STATEMENT)
-        self.assertEqual(item["week_ending"], "2026-04-12")
+        self.assertEqual(item["week_ending"], "2026-04-13")
 
 
 for _outcome in ("receipt", "bank", "other", "uber"):
@@ -350,13 +352,39 @@ class DuplicatesTest(StageOneTestCase):
         self.assertEqual(row["statement_id"], kept["statement_id"])
         self.assertEqual(Path(row["file_path"]).read_bytes(), second)
         self.assertEqual(client_files("App Statements"),
-                         ["2026-27/Uber/Uber_2026-04-12.pdf"])
+                         ["2026-27/Uber/Uber_2026-04-13.pdf"])
 
     def test_two_downloads_of_one_uber_week_by_email_are_one_row(self):
         self.two_downloads_of_one_uber_week("email")
 
     def test_two_downloads_of_one_uber_week_by_the_folder_are_one_row(self):
         self.two_downloads_of_one_uber_week("folder")
+
+    def test_an_emailed_week_already_held_as_a_monday_replaces_it(self):
+        """D35 with D21a. The week of 28 Sept to 5 Oct 2026 is already filed
+        under 2026-10-05, the Monday, as Import Uber Weeks and the backfill of
+        2026-11-30 file it. The same week arriving by email replaces that row's
+        file rather than filing a second row and an `Uber_2026-10-04.pdf`."""
+        inbox = config.RECEIPT_INBOX_ROOT / "CLIENT001"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "held.pdf").write_bytes(b"%PDF-1.4 the week as first filed")
+        (inbox / "held.json").write_text(json.dumps({
+            "type": "statement", "platform": "uber", "week_ending": "2026-10-05",
+            "client_id": "CLIENT001", "source": "phone"}), encoding="utf-8")
+        self.routes._run()
+        (kept,) = table("statements")
+        self.assertEqual(kept["week_ending"], "2026-10-05")
+
+        self.use(FakeClassifier({"weekly.pdf": uber()}))
+        emailed = uber_pdf("28 Sept 2026", "5 Oct 2026")
+        self.routes.email_attachment(message_id="emailed", names=("weekly.pdf",),
+                                     data=emailed)
+        (row,) = table("statements")
+        self.assertEqual(row["statement_id"], kept["statement_id"])
+        self.assertEqual(row["week_ending"], "2026-10-05")
+        self.assertEqual(Path(row["file_path"]).read_bytes(), emailed)
+        self.assertEqual(client_files("App Statements"),
+                         ["2026-27/Uber/Uber_2026-10-05.pdf"])
 
 
 class WhenTheClassifierCannotAnswerTest(StageOneTestCase):
@@ -566,15 +594,23 @@ class TheCallTest(unittest.TestCase):
 
 class ThePeriodReaderTest(unittest.TestCase):
 
-    def test_the_headline_gives_the_sunday(self):
+    def test_the_headline_gives_the_monday(self):
+        """D35, Paul, 2026-12-01. ~~The Sunday, 2026-04-12, his decision of
+        2026-11-27.~~"""
         period = uber_period("Weekly Statement\n6 Apr 2026 4 am - 13 Apr 2026 4 am")
         self.assertEqual(period, ("2026-04-06", "2026-04-13"))
-        self.assertEqual(week_ending_for(period), "2026-04-12")
+        self.assertEqual(week_ending_for(period), "2026-04-13")
+
+    def test_sept_with_a_t_gives_the_printed_monday(self):
+        """The brief's own case, and the month spelled as Uber prints it."""
+        period = uber_period("Weekly Statement\n28 Sept 2026 4 am - 5 Oct 2026 4 am")
+        self.assertEqual(period, ("2026-09-28", "2026-10-05"))
+        self.assertEqual(week_ending_for(period), "2026-10-05")
 
     def test_the_balance_lines_are_the_fallback(self):
         text = ("Starting balance at Mon 22 Dec, 04:00 ...\n"
                 "Ending balance at Mon 29 Dec, 04:00 ... 2025")
-        self.assertEqual(week_ending_for(uber_period(text)), "2025-12-28")
+        self.assertEqual(week_ending_for(uber_period(text)), "2025-12-29")
 
     def test_a_period_not_one_week_gives_none(self):
         self.assertIsNone(week_ending_for(("2026-04-01", "2026-04-13")))

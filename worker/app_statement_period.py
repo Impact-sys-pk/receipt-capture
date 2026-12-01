@@ -26,15 +26,28 @@ across the two would make this pipeline depend on a checkout it does not own.
 **What is written here and not taken**: `uber_week_ending()` at the bottom,
 which joins the two routes and turns a period into a week ending.
 
-## The week ending is the Sunday. Paul's decision of 2026-11-27
+## The week ending is the Monday. D35, Paul's decision of 2026-12-01
 
 Uber's week runs from Monday 4am to the next Monday 4am, so the period it
+prints ends on a Monday. **The pipeline stores that printed period end, the
+Monday**, D35 of `2026-11-29_NOTE_client_folder_structure.md`. It is the date
+on the statement, the Uber parser's `period_end`, the date IntelliBooks Desktop's
+Import Uber Weeks sends as `week_ending` and posts the week's transactions on,
+and the date on the 14 weeks the backfill of 2026-11-30 filed. **The pipeline
+replaces a week's file only on an exact `week_ending` match**, D21a, so a
+second label for one week files it twice. The seven-day check on the two
+printed dates is unchanged.
+
+~~## The week ending is the Sunday. Paul's decision of 2026-11-27~~
+
+~~Uber's week runs from Monday 4am to the next Monday 4am, so the period it
 prints ends on a Monday. **The pipeline stores the last full day, the Sunday:
 period end minus one day.** That is what the one live `statements` row holds,
 written by the capture app: period 6 to 13 April 2026, stored as `2026-04-12`.
 The files in `Clients\Shaun Brzyski\Statements\2026-27\uber\` are named by the
 Monday instead, and differ from this by a day. Put to Paul with both on
-2026-11-27, and he chose the Sunday.
+2026-11-27, and he chose the Sunday.~~ **Reversed by D35 on 2026-12-01.** The
+`2026-04-12` row is still in the live database and is left as it is.
 
 **Uber only.** Paul's decision of 2026-11-26: a Bolt or FreeNow statement is
 marked for review until a real sample exists, and the week ending is supplied
@@ -214,14 +227,15 @@ def uber_period(text: str) -> Optional[Tuple[str, str]]:
 
 
 def week_ending_for(period: Tuple[str, str]) -> Optional[str]:
-    """The Sunday, period end minus one day, or None for a period not one week.
+    """The Monday, the printed period end, or None for a period not one week.
 
-    See the module docstring for why the Sunday and not the Monday.
+    D35, Paul's decision of 2026-12-01. ~~The Sunday, period end minus one day,
+    his decision of 2026-11-27.~~ See the module docstring for why the Monday.
     """
     start, end = (date.fromisoformat(value) for value in period)
     if end - start != _UBER_WEEK:
         return None
-    return (end - timedelta(days=1)).isoformat()
+    return end.isoformat()
 
 
 def pdf_text(path: Path) -> str:

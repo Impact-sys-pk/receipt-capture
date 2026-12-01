@@ -20,4 +20,4 @@ import live_paths  # noqa: F401
 # Step 10br. The classifier every test gets by default, which calls everything a
 # receipt. A plugin rather than a fixture written here, to keep this file to its
 # one job; tests/classifier_default.py says why it exists.
-pytest_plugins = ["classifier_default"]
+pytest_plugins = ["classifier_default", "mail_folders_default"]

@@ -143,6 +143,20 @@ class Repository:
         ).fetchone()
         return row is not None
 
+    def get_processed_document_id(self, message_id: str, attachment_id: str) -> Optional[str]:
+        """The document this attachment was recorded against, or None. Item 84.
+
+        The column is `receipt_id` for history, and it holds whatever
+        `mark_processed()` was given: this attachment's own new document, or,
+        on a hash duplicate, the earlier document its bytes matched.
+        """
+        row = self._conn.execute(
+            "SELECT receipt_id FROM processed_attachments "
+            "WHERE message_id = ? AND attachment_id = ?",
+            (message_id, attachment_id)
+        ).fetchone()
+        return row[0] if row else None
+
     def find_by_hash(self, file_hash: str, client_id: str) -> Optional[str]:
         """This client's receipt with this file hash, if there is one. 10f.18.
 

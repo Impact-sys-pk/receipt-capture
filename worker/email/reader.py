@@ -202,6 +202,68 @@ def fetch_emails_without_attachments():
         imap.logout()
 
 
+class MailFolderError(Exception):
+    """The mail folders could not be checked at all: no connection, or LIST refused."""
+
+
+def _quoted_mailbox(name: str) -> str:
+    """An IMAP quoted string. Always quoted, which IMAP allows for any name."""
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def ensure_mail_folders(folders) -> tuple[list[str], dict[str, str]]:
+    """Make sure every folder in `folders` exists. Returns (created, failed).
+
+    Item 84, Paul's decision of 2026-12-01. **`INBOX.Attachments` had never
+    been created on capture@**, so every move to it failed and the next poll
+    filed ten emails as duplicates. A pipeline that moves email to a folder
+    makes sure the folder is there.
+
+    One connection. Each folder is asked about by name with LIST, which matches
+    it exactly because `.` is not a wildcard. **A missing one is created and
+    subscribed**: subscribed because a mail client that shows only subscribed
+    folders would otherwise hide what was made. `failed` maps a folder the
+    server would not create to its answer.
+
+    Raises `MailFolderError` when the check cannot be made at all. The caller
+    decides what that means for the poll.
+    """
+    try:
+        imap = imaplib.IMAP4_SSL(config.IMAP_HOST, config.IMAP_PORT)
+        imap.login(config.IMAP_USERNAME, config.IMAP_PASSWORD)
+    except Exception as exc:
+        raise MailFolderError(f"could not connect to check the mail folders: {exc}") from exc
+
+    created, failed = [], {}
+    try:
+        for folder in folders:
+            quoted = _quoted_mailbox(folder)
+            typ, data = imap.list('""', quoted)
+            if typ != "OK":
+                raise MailFolderError(f"LIST {folder} was refused: {data}")
+            if any(entry for entry in (data or [])):
+                continue
+            typ, data = imap.create(quoted)
+            if typ != "OK":
+                failed[folder] = str(data)
+                continue
+            typ, data = imap.subscribe(quoted)
+            if typ != "OK":
+                logger.warning(f"created mail folder {folder} but could not subscribe "
+                               f"to it: {data}")
+            created.append(folder)
+        return created, failed
+    except MailFolderError:
+        raise
+    except Exception as exc:
+        raise MailFolderError(f"the mail folder check failed: {exc}") from exc
+    finally:
+        try:
+            imap.logout()
+        except Exception:
+            pass
+
+
 def move_email_to_folder(uid: str, target_folder: str) -> bool:
     """Move email from INBOX to target folder. Returns True if successful.
 

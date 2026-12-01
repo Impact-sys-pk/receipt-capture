@@ -24,6 +24,7 @@ from worker.database.schema import (
     undeclared_columns,
 )
 from worker.email.reader import fetch_attachments, fetch_new_messages, move_email_to_folder, fetch_emails_without_attachments, extract_embedded_images
+from worker.email.reader import MailFolderError, ensure_mail_folders
 from worker.email.alerts import send_no_attachment_alert, send_unknown_sender_alert
 from worker.extraction.factory import get_extractor
 from worker.extraction.retry_helper import extract_with_transient_retry
@@ -160,8 +161,12 @@ REVIEW_STATUSES = ("needs_review", "possible_duplicate")
 # `needs_review`**, his answer the same day, and ranks there.
 #
 # **INBOX.Attachments did not exist on capture@ on 2026-11-27**, read with a
-# folder listing. A move to a folder that is not there fails, is counted in
-# `email_moves_failed`, and leaves the email in INBOX.
+# folder listing. ~~A move to a folder that is not there fails, is counted in
+# `email_moves_failed`, and leaves the email in INBOX.~~ It still did not on
+# 2026-12-01, when ten moves to it failed and the retry filed all ten as
+# duplicates. **From item 84 the first move of a poll creates any folder in
+# MAIL_DESTINATION_FOLDERS that is missing**, and only a folder the server
+# will not create leaves an email in INBOX.
 EMAIL_OUTCOME_FOLDERS = (
     ("unsupported", "INBOX.Unsupported Files"),
     ("failed", "INBOX.Failed Processing"),
@@ -172,15 +177,167 @@ EMAIL_OUTCOME_FOLDERS = (
     ("duplicate", "INBOX.Duplicates"),
 )
 
+#: The two folders an email goes to without being ranked: it carried nothing,
+#: or its sender is not a client. Named here so the folder check below holds
+#: every destination the pipeline has, and the call sites use these names.
+NO_ATTACHMENTS_FOLDER = "INBOX.No Attachments"
+UNKNOWN_SENDER_FOLDER = "INBOX.Unknown Sender"
+
+#: Every folder the pipeline moves an email to. Item 84, 2026-12-01: each is
+#: checked, and created if missing, before the first move of a poll.
+MAIL_DESTINATION_FOLDERS = tuple(folder for _status, folder in EMAIL_OUTCOME_FOLDERS) + (
+    NO_ATTACHMENTS_FOLDER, UNKNOWN_SENDER_FOLDER)
+
+
+class _MailFolderCheck:
+    """Whether this poll has checked the mail folders, and what went wrong.
+
+    Reset by `process_once()` at the start of every poll. **Checked lazily, on
+    the first move**, so a poll with nothing to move opens no connection.
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.checked = False
+        #: Folders the server would not create. A move to one is not tried.
+        self.uncreatable: dict[str, str] = {}
+        #: What `pipeline-status.json`'s `last_error` says, or None.
+        self.error: str | None = None
+
+    def before_first_move(self):
+        if self.checked:
+            return
+        self.checked = True
+        try:
+            created, failed = ensure_mail_folders(MAIL_DESTINATION_FOLDERS)
+        except MailFolderError as exc:
+            # The moves are still tried: a check that could not run says
+            # nothing about whether a folder is there.
+            self.error = f"the mail folders could not be checked: {exc}"
+            logger.error(self.error)
+            return
+        for folder in created:
+            logger.info(f"created mail folder {folder}")
+        if failed:
+            self.uncreatable = dict(failed)
+            names = ", ".join(sorted(failed))
+            self.error = (f"mail folder missing and could not be created: {names}. "
+                          f"Emails for it stay in INBOX until it exists")
+            for folder, answer in sorted(failed.items()):
+                logger.error(f"mail folder {folder} is missing and the server would "
+                             f"not create it: {answer}. Emails for it stay in INBOX")
+
+
+_mail_folder_check = _MailFolderCheck()
+
+
+#: A receipt status `EMAIL_OUTCOME_FOLDERS` does not name, and the outcome it
+#: stands for. Each is a status a receipt reaches AFTER its first processing,
+#: so the folder that processing chose is the one these give.
+_LATER_RECEIPT_STATUS_OUTCOME = {
+    config.BANK_ATTACHMENT_STATUS: "ok",
+    "retry_exhausted": "failed",
+    config.RECLASSIFIED_STATUS: "attachment",
+}
+
+_RANKED_OUTCOMES = {status for status, _folder in EMAIL_OUTCOME_FOLDERS}
+
+
+def _receipt_outcome(repo, receipt: dict) -> str:
+    """The mail outcome of a receipt already recorded from this email."""
+    status = receipt["status"]
+    if status in _RANKED_OUTCOMES:
+        return status
+    if status in _LATER_RECEIPT_STATUS_OUTCOME:
+        return _LATER_RECEIPT_STATUS_OUTCOME[status]
+    # `discarded`, or `pending` where a poll stopped part-way: what the
+    # extraction said, or Needs Review, so the email is never left in INBOX.
+    extraction = repo.get_extraction_for_receipt(receipt["receipt_id"])
+    if extraction and extraction.get("validation_status") in _RANKED_OUTCOMES:
+        return extraction["validation_status"]
+    return "needs_review"
+
+
+def _recorded_outcome(repo, message_id: str, att_id: str) -> tuple[str, bool]:
+    """(outcome, from this email) for an attachment already recorded. Item 84.
+
+    Paul's decision of 2026-12-01, of ten emails filed in `INBOX.Duplicates`
+    because their first move failed: "it should be changed because they're
+    not duplicates".
+
+    **The same email again.** The recorded document came from this email, by
+    its `message_id`. The outcome is that document's, as the first poll ranked
+    it, and the email goes where the first poll would have put it. A move that
+    failed is the usual reason. The same Message-ID delivered again after a
+    good move is the same email by definition, and goes to the same place.
+
+    **A genuine second copy.** The recorded document came from a different
+    email or route: the hash checks recorded this attachment against an earlier
+    document with the same bytes. `duplicate`, as before.
+
+    Where the document is a receipt or an Attachment its own row names the
+    message. **An App Statement's row does not**, so its `recorded` event, or
+    the `pointed` event D21a leaves on a replacing id, is read instead; a
+    deleted Attachment is found the same way.
+    """
+    document_id = repo.get_processed_document_id(message_id, att_id)
+    if document_id is None:
+        return "duplicate", False
+    receipt = repo.get_receipt(document_id)
+    if receipt is not None:
+        if receipt["message_id"] != message_id:
+            return "duplicate", False
+        return _receipt_outcome(repo, receipt), True
+    attachment = repo.get_attachment(document_id)
+    if attachment is not None:
+        if attachment["message_id"] != message_id:
+            return "duplicate", False
+        return ("needs_review" if attachment["needs_review"] else "attachment"), True
+    for event in repo.list_attachment_events(document_id):
+        try:
+            detail = json.loads(event["detail_json"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(detail, dict) and detail.get("message_id") == message_id:
+            return "attachment", True
+    return "duplicate", False
+
+
+def _already_recorded(repo, stats, run_id, *, message_id, att_id, filename,
+                      firm_id) -> str:
+    """The outcome of an attachment this email has already had recorded.
+
+    A genuine second copy is logged, counted and evented exactly as before.
+    **The same email again is none of those**, because it is not a duplicate:
+    one INFO line, so the log still shows the email was seen again.
+    """
+    outcome, own = _recorded_outcome(repo, message_id, att_id)
+    if own:
+        logger.info(f"already recorded: {message_id}/{att_id}, {outcome}")
+        return outcome
+    logger.info(f"skip duplicate: {message_id}/{att_id}")
+    stats["duplicates_skipped"] += 1
+    _log_receipt(
+        str(uuid.uuid4()), message_id, filename, "duplicate_skipped",
+        firm_id=firm_id, duplicate_reason="message_id_match", run_id=run_id
+    )
+    return "duplicate"
+
 
 def _worst_outcome_folder(outcomes) -> str | None:
     """The folder for the worst outcome in `outcomes`, or None for no move.
 
     None has two meanings and both are deliberate:
 
-    - **Nothing to rank.** Every image took the duplicate branch, which moved the
+    - **Nothing to rank.** ~~Every image took the duplicate branch, which moved the
       email itself and continued, so the email is already in INBOX.Duplicates and
-      must not be moved again.
+      must not be moved again.~~ **Struck 2026-12-01, item 84: no branch has
+      moved the email itself since 10f.33**, which made every duplicate branch
+      record `duplicate` instead. Nothing to rank now means the email carried
+      no document either loop looked at, or, on the attachment path, an
+      unknown sender, whose branch moves the email and continues.
     - **An outcome this table does not name.** The email stays in INBOX and is
       offered again on the next poll, which is what the attachment path's
       if/elif chain does with an unrecognised status, having no else.
@@ -220,7 +377,16 @@ def _move_email(uid, folder: str, stats: dict) -> bool:
     and that is deliberate: every one of the five either continues or ends its
     branch, and there is nothing useful to do differently in the moment. The
     counting is the response.
+
+    **Item 84, 2026-12-01: the first move of a poll checks every mail folder
+    first**, and creates any that is missing. A move to a folder the server
+    would not create is not tried, and counts as a failed move, so the email
+    stays in INBOX as it did before.
     """
+    _mail_folder_check.before_first_move()
+    if folder in _mail_folder_check.uncreatable:
+        stats["email_moves_failed"] = stats.get("email_moves_failed", 0) + 1
+        return False
     moved = move_email_to_folder(uid, folder)
     if not moved:
         stats["email_moves_failed"] = stats.get("email_moves_failed", 0) + 1
@@ -358,14 +524,18 @@ def _classify_email_documents(repo, classifier, client_id, message_id, items,
     **Why the whole email and not the documents it could not classify.** The
     email moves once, on the worst outcome of all its documents. Half an email
     processed would leave it in INBOX to be offered again, and on that second
-    poll its finished documents read as duplicates, so it would be ranked on
-    the duplicates and filed in the wrong folder.
+    poll its finished documents ~~read as duplicates, so it would be ranked on
+    the duplicates and filed in the wrong folder~~ read back as their recorded
+    outcomes, from item 84 of 2026-12-01, so the folder would be right but the
+    email would wait a poll for no reason.
 
     `items` is `(attachment id, filename, bytes)`. The checks are the loop's
     own, in the loop's order, and read-only, so a document skipped here is
     skipped there for the same reason. **Nothing here writes**: no event, no
-    row, no log line a waiting email would repeat on every poll. The two
-    switches are off for the embedded-image loop, which checks neither.
+    row, no log line a waiting email would repeat on every poll. ~~The two
+    switches are off for the embedded-image loop, which checks neither.~~
+    `check_supported` is off for the embedded-image loop, which does not check
+    the file type; `check_message_duplicate` is on for both, from item 84.
     """
     candidates = []
     for att_id, filename, data in items:
@@ -1760,6 +1930,8 @@ def process_once():
     started_at = datetime.now(timezone.utc).isoformat()
     pipeline_version = config.get_pipeline_version()
     logger.info(f"--- run {run_id[:8]}... start (pipeline_version={pipeline_version}) ---")
+    # Item 84: every poll checks the mail folders again, before its first move.
+    _mail_folder_check.reset()
     repo = None
     errors = None
     stats = {
@@ -1940,7 +2112,7 @@ def process_once():
                     # 128 created receipt_events_UNATTRIBUTED.ndjson for exactly this.
                     _log_receipt(str(uuid.uuid4()), message_id, None, "unknown_sender",
                                  firm_id=config.UNATTRIBUTED_FIRM_ID, run_id=run_id)
-                    _move_email(uid, "INBOX.Unknown Sender", stats)
+                    _move_email(uid, UNKNOWN_SENDER_FOLDER, stats)
                     continue
 
                 # Step 10br. Every image classified before any is written; None
@@ -1950,7 +2122,9 @@ def process_once():
                     repo, classifier, client_id, message_id,
                     [(img["id"], img["name"], base64.b64decode(img.get("contentBytes", "")))
                      for img in embedded_images],
-                    check_message_duplicate=False, check_supported=False)
+                    # Item 84: ~~False~~. An image already recorded for this
+                    # email is not classified again, which is a paid call.
+                    check_message_duplicate=True, check_supported=False)
                 if plans is None:
                     logger.error(f"email {message_id} waits in INBOX: the classifier "
                                  f"could not answer")
@@ -1964,6 +2138,18 @@ def process_once():
                     att_id = embedded_img["id"]
                     filename = embedded_img["name"]
                     stats["attachments_processed"] += 1
+
+                    # Item 84, 2026-12-01. **This loop never asked whether the
+                    # image was already recorded for this email**, so a retry
+                    # after a failed move read it again: an `ok` receipt matched
+                    # its own hash and went to INBOX.Duplicates, and one that was
+                    # not `ok` was extracted a second time. The attachment loop's
+                    # check, and its answer.
+                    if repo.is_duplicate(message_id, att_id):
+                        email_outcomes.append(_already_recorded(
+                            repo, stats, run_id, message_id=message_id, att_id=att_id,
+                            filename=filename, firm_id=firm_id))
+                        continue
 
                     file_data = base64.b64decode(embedded_img.get("contentBytes", ""))
                     file_hash = compute_hash(file_data)
@@ -2225,7 +2411,7 @@ def process_once():
                     stats["review_flags_issued"] = stats.get("review_flags_issued", 0) + 1
 
             # Move email to "No Attachments" folder. Reached on both branches.
-            _move_email(uid, "INBOX.No Attachments", stats)
+            _move_email(uid, NO_ATTACHMENTS_FOLDER, stats)
 
         messages = fetch_new_messages()
         stats["messages_found"] = len(messages)
@@ -2612,7 +2798,7 @@ def process_once():
                 # uuid because no receipt exists for them either.
                 _log_receipt(str(uuid.uuid4()), message_id, None, "unknown_sender",
                              firm_id=config.UNATTRIBUTED_FIRM_ID, run_id=run_id)
-                _move_email(uid, "INBOX.Unknown Sender", stats)
+                _move_email(uid, UNKNOWN_SENDER_FOLDER, stats)
                 continue
 
             # Sub-step 10f.33. One email, one outcome, decided after the loop
@@ -2650,15 +2836,13 @@ def process_once():
                     email_outcomes.append("unsupported")
                     continue
 
+                # Item 84, 2026-12-01. ~~Always `duplicate`~~, which sent an
+                # email whose move had failed to INBOX.Duplicates on its retry.
+                # `_recorded_outcome()` tells the same email from a second copy.
                 if repo.is_duplicate(message_id, att_id):
-                    logger.info(f"skip duplicate: {message_id}/{att_id}")
-                    stats["duplicates_skipped"] += 1
-                    _log_receipt(
-                        str(uuid.uuid4()), message_id, filename, "duplicate_skipped",
-                        firm_id=msg_firm_id, duplicate_reason="message_id_match",
-                        run_id=run_id
-                    )
-                    email_outcomes.append("duplicate")
+                    email_outcomes.append(_already_recorded(
+                        repo, stats, run_id, message_id=message_id, att_id=att_id,
+                        filename=filename, firm_id=msg_firm_id))
                     continue
 
                 file_data = base64.b64decode(att.get("contentBytes", ""))
@@ -2852,6 +3036,12 @@ def process_once():
         if waiting:
             logger.error(waiting)
             last_error = waiting if last_error is None else f"{last_error}; {waiting}"
+        # Item 84, Paul's decision of 2026-12-01: a mail folder the pipeline
+        # could not check or create is shown where he looks, as the classifier
+        # waiting is. Already logged at ERROR where it happened.
+        if _mail_folder_check.error:
+            folders = _mail_folder_check.error
+            last_error = folders if last_error is None else f"{last_error}; {folders}"
         _write_pipeline_status(datetime.now(timezone.utc).isoformat(), processed_today, review_count, last_error)
         # Item 69. After the status file and before run complete, with its own
         # guard: the ledger is IntelliBooks' and a fault in checking it must not

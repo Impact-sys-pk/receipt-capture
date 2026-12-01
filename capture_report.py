@@ -799,7 +799,8 @@ def main() -> int:
         return 1
 
     # Created rather than refused, decision 2, because that is what
-    # `file_statement()` and `write_client_copy()` both do before filing into a
+    # ~~`file_statement()`~~ `statement_destination()` (file_statement() deleted
+    # 2026-12-01) and `write_client_copy()` both do before filing into a
     # client folder: `destination_dir.mkdir(parents=True, exist_ok=True)`.
     # Matching them is the instruction, and refusing here would make this the one
     # thing that needs a folder made by hand first.

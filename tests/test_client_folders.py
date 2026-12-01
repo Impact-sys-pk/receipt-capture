@@ -261,8 +261,11 @@ class TheCompositionTest(unittest.TestCase):
     def test_no_composed_path_has_an_intellibooks_level(self):
         paths = [client_subfolder("A Client", "receipts", tax_year="2026-27"),
                  statement_destination("A Client", "2026-27", "uber", "2026-10-05", ".pdf"),
-                 attachment_destination("A Client", config.KIND_BANK_STATEMENT, "b.pdf"),
-                 attachment_destination("A Client", config.KIND_OTHER_ATTACHMENT, "o.pdf")]
+                 # The received day is required from 2026-12-01, item 85.
+                 attachment_destination("A Client", config.KIND_BANK_STATEMENT, "b.pdf",
+                                        "2026-12-01"),
+                 attachment_destination("A Client", config.KIND_OTHER_ATTACHMENT, "o.pdf",
+                                        "2026-12-01")]
         for path in paths:
             with self.subTest(path=path):
                 self.assertNotIn("IntelliBooks", path.parts)

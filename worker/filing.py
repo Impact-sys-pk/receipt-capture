@@ -188,8 +188,55 @@ def statement_destination(client_folder_name: str, tax_year: str, platform: str,
     return unique_path(destination_dir, base_name, ext)
 
 
+#: The name Intellitax's WhatsApp router gives an attachment whose message
+#: carries no file name of its own: `whatsapp_{from_number}_{num_media}
+#: {file_extension}`, the `generated_filename` line of `handle_inbound_message()`
+#: in `C:\LastingImpact\whatsapp-message-router\handler.py`. `from_number` has
+#: had `whatsapp:` stripped and is E.164, a plus and up to fifteen digits;
+#: `num_media` is Twilio's count; the extension comes from the media type.
+#:
+#: **Matched whole and narrowly, item 85, Paul's decision of 2026-12-01**, so a
+#: client's own file that happens to start with `whatsapp` keeps its name:
+#: lower case as the router writes it, the plus, seven to fifteen digits, an
+#: underscore, digits, one extension and nothing after it.
+WHATSAPP_GENERATED_NAME = re.compile(r"whatsapp_\+[0-9]{7,15}_[0-9]+\.[A-Za-z0-9]{1,8}")
+
+#: What a router-named document is called in the client folder instead. Item 85.
+ATTACHMENT_FILENAME_LABELS = {
+    config.KIND_BANK_STATEMENT: "Bank statement",
+    config.KIND_OTHER_ATTACHMENT: "Other attachment",
+}
+
+
+def attachment_filename(kind: str, original_filename: str,
+                        received_on: str | None) -> str:
+    """The name a Bank Statement or Other Attachment takes in the client folder.
+
+    **Item 85, Paul's decision of 2026-12-01.** Where the arrival name is the
+    WhatsApp router's generated one, `WHATSAPP_GENERATED_NAME` above, it says
+    nothing about the document, and every one a client sent landed as
+    `whatsapp_+44..._1.pdf`, then `-2`, `-3`. Such a document is named
+    `Bank statement {received_on}.{ext}` or `Other attachment {received_on}.{ext}`,
+    keeping the extension it arrived with.
+
+    **Every other name is returned unchanged**, because a real file name, such
+    as `Driversnote-report-2026-11-22.pdf`, is often all there is to go on.
+
+    `received_on` is the London day it was received, `YYYY-MM-DD`, from
+    `worker.attachments.received_on()`. **With none, the arrival name is kept**
+    and a WARNING says so, rather than a day being invented.
+    """
+    if not WHATSAPP_GENERATED_NAME.fullmatch(original_filename or ""):
+        return original_filename
+    if not received_on:
+        logger.warning(f"{original_filename} is the WhatsApp router's generated name, "
+                       f"but no received date was given, so it is filed under that name")
+        return original_filename
+    return f"{ATTACHMENT_FILENAME_LABELS[kind]} {received_on}{Path(original_filename).suffix}"
+
+
 def attachment_destination(client_folder_name: str, kind: str,
-                           original_filename: str) -> Path:
+                           original_filename: str, received_on: str | None) -> Path:
     r"""Where a Bank Statement or an Other Attachment is copied, folder made.
 
     Step 10br. ~~`Clients\{client_folder_name}\IntelliBooks\Bank Statements\` or
@@ -201,11 +248,17 @@ def attachment_destination(client_folder_name: str, kind: str,
     From 2026-11-29 the folder is the firm's `bank_statements` or
     `other_attachments` template, D6, which may carry no token: D3 as amended
     on 2026-11-29 says why there is no year.
+
+    ~~Under the original name~~ **Under the name `attachment_filename()` gives,
+    from 2026-12-01, item 85**: the original name, except where it is the
+    WhatsApp router's generated one. `received_on` is required, so a caller
+    cannot leave the day out by accident; `tests/test_whatsapp_document_names.py`
+    asserts every production call passes it.
     """
     destination_dir = client_subfolder(client_folder_name,
                                        config.ATTACHMENT_CLIENT_FOLDERS[kind])
     destination_dir.mkdir(parents=True, exist_ok=True)
-    name = Path(original_filename)
+    name = Path(attachment_filename(kind, original_filename, received_on))
     return unique_path(destination_dir, name.stem, name.suffix)
 
 

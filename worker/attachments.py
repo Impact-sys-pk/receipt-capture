@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Optional
 
 import config
-from worker import app_statement_period, note_fields
+from worker import app_statement_period, london_time, note_fields
 from worker.filing import (
     attachment_destination,
     determine_tax_year,
@@ -183,6 +183,29 @@ def _app_statement_reasons(client_folder: Optional[str], platform: Optional[str]
     return reasons, week_ending
 
 
+def received_on(record: dict) -> str:
+    """The London day a document was received, `YYYY-MM-DD`. Item 85.
+
+    For `attachment_filename()` in `worker\\filing.py`, which names a document
+    the WhatsApp router sent without a file name of its own by its kind and
+    this day.
+
+    **`email_received_at` first, then `created_at`**, the same choice
+    `item_for()` below makes for the item's `received_at`, so the client folder
+    name and IntelliBooks Desktop's Received column give the same day. Every
+    arrival route writes `email_received_at` except the attach route in
+    `worker\\attached.py`, where `created_at` is when the pipeline recorded it.
+    A change of kind reads the row as it stands, so the day is the arrival's
+    and not the day of the change.
+
+    In Europe/London through `london_time.day()`: a document received at
+    23:30 UTC on 30 June arrived on 1 July for anybody in Britain. The empty
+    string where neither reads as a timestamp.
+    """
+    return (london_time.day(record.get("email_received_at"))
+            or london_time.day(record.get("created_at")))
+
+
 def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
                       firm_id: str, source: str, message_id: str, filename: str,
                       file_hash: str, file_path, email_subject=None, email_from=None,
@@ -264,7 +287,7 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
                              republish_reason=republish_reason)
             return Recorded(document_id, "statements", kind, False)
     elif folder:
-        dest = attachment_destination(folder, kind, filename)
+        dest = attachment_destination(folder, kind, filename, received_on(record))
         place(dest)
         record["filed_path"] = str(dest)
     else:
@@ -825,7 +848,8 @@ def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
         if folder:
             dest = _move_copy(record.get("filed_path"),
                               lambda: attachment_destination(folder, parsed.kind,
-                                                             record["filename"]),
+                                                             record["filename"],
+                                                             received_on(record)),
                               archive)
         reasons = [] if folder else [NO_CLIENT]
         if record["table"] == "statements":

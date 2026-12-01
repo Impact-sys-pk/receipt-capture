@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Optional
 
 import config
-from worker import app_statement_period, london_time, note_fields
+from worker import app_statement_period, note_fields
 from worker.filing import (
     attachment_destination,
     determine_tax_year,
@@ -183,27 +183,13 @@ def _app_statement_reasons(client_folder: Optional[str], platform: Optional[str]
     return reasons, week_ending
 
 
-def received_on(record: dict) -> str:
-    """The London day a document was received, `YYYY-MM-DD`. Item 85.
-
-    For `attachment_filename()` in `worker\\filing.py`, which names a document
-    the WhatsApp router sent without a file name of its own by its kind and
-    this day.
-
-    **`email_received_at` first, then `created_at`**, the same choice
-    `item_for()` below makes for the item's `received_at`, so the client folder
-    name and IntelliBooks Desktop's Received column give the same day. Every
-    arrival route writes `email_received_at` except the attach route in
-    `worker\\attached.py`, where `created_at` is when the pipeline recorded it.
-    A change of kind reads the row as it stands, so the day is the arrival's
-    and not the day of the change.
-
-    In Europe/London through `london_time.day()`: a document received at
-    23:30 UTC on 30 June arrived on 1 July for anybody in Britain. The empty
-    string where neither reads as a timestamp.
-    """
-    return (london_time.day(record.get("email_received_at"))
-            or london_time.day(record.get("created_at")))
+# `received_on()` was here from commit `18a103a` and is DELETED, item 85
+# revised, Paul's decision of 2026-12-01: "Neither are helpful. So I'll just
+# leave the date off." It gave the London day of `email_received_at`, falling
+# back to `created_at`, for the date in a WhatsApp document's client folder
+# name, and it had no other caller once the date went. Deleted rather than
+# left, for amendment 344's reason: a function nobody calls is one edit away
+# from looking as though it decides something.
 
 
 def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
@@ -273,7 +259,8 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
                                           replaces_receipt)
         if not reasons:
             dest = statement_destination(folder, determine_tax_year(week_ending),
-                                         platform, week_ending, file_path.suffix)
+                                         platform, week_ending, file_path.suffix,
+                                         moving=existing_copy)
             place(dest)
             repo.save_statement(
                 statement_id=document_id, client_id=client_id, platform=platform,
@@ -287,7 +274,7 @@ def record_attachment(repo, *, document_id: str, kind: str, client_id: str,
                              republish_reason=republish_reason)
             return Recorded(document_id, "statements", kind, False)
     elif folder:
-        dest = attachment_destination(folder, kind, filename, received_on(record))
+        dest = attachment_destination(folder, kind, filename, moving=existing_copy)
         place(dest)
         record["filed_path"] = str(dest)
     else:
@@ -343,21 +330,28 @@ def _replace_statement(repo, kept_ids: list, record: dict, file_path: Path,
                                  if k != "before"})
     platform, week_ending = record["platform"], record["week_ending"]
 
-    def destination() -> Path:
+    def destination_moving(moving=None) -> Path:
         return statement_destination(folder, determine_tax_year(week_ending),
-                                     platform, week_ending, file_path.suffix)
+                                     platform, week_ending, file_path.suffix,
+                                     moving=moving)
 
-    dest = destination()
+    dest = destination_moving()
     place(dest)
     old_copy = old.get("filed_path")
     removed = None
     if old_copy and Path(old_copy).is_file() and Path(old_copy) != dest:
         os.remove(old_copy)
         removed = old_copy
-    plain = dest.with_name(f"{platform_label(platform)}_{week_ending}{dest.suffix}")
-    if plain != dest and not plain.exists():
-        os.replace(dest, plain)
-        dest = plain
+    # ~~plain = dest.with_name(f"{platform_label(platform)}_{week_ending}{dest.suffix}")
+    # if plain != dest and not plain.exists():~~ Step 3 asks for the first name
+    # free across the client, item 85 revised, 2026-12-01: the plain name where
+    # nothing else holds it, which is what it always took, and otherwise the
+    # lowest `-N`, so the week never reads `-3` beside a gap. `dest` is the copy
+    # being renamed, so its own name is not held against it.
+    best = destination_moving(dest)
+    if best != dest:
+        os.replace(dest, best)
+        dest = best
 
     arriving_id = record["attachment_id"]
     detail = dict(record, attachment_id=keep_id, filed_path=str(dest), needs_review=0,
@@ -828,7 +822,7 @@ def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
                     old,
                     lambda: statement_destination(
                         folder, determine_tax_year(parsed.week_ending), parsed.platform,
-                        parsed.week_ending, archive.suffix),
+                        parsed.week_ending, archive.suffix, moving=old),
                     archive)
             if record["table"] == "statements":
                 repo.update_statement_period(document_id, parsed.platform,
@@ -849,7 +843,7 @@ def _apply(repo, parsed: ChangeKindNote, to_receipt) -> ChangeKindOutcome:
             dest = _move_copy(record.get("filed_path"),
                               lambda: attachment_destination(folder, parsed.kind,
                                                              record["filename"],
-                                                             received_on(record)),
+                                                             moving=record.get("filed_path")),
                               archive)
         reasons = [] if folder else [NO_CLIENT]
         if record["table"] == "statements":

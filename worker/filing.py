@@ -1,3 +1,4 @@
+import glob
 import json
 import logging
 import re
@@ -45,8 +46,11 @@ def unique_path(directory: Path, base_name: str, suffix: str) -> Path:
     """`base_name + suffix` in `directory`, or the first free `-2`, `-3` after it.
 
     Public, and was `_unique_path()` until flag F13 of 2026-11-14:
-    `worker/client_copy.py` names its client-folder copies by the same rule
-    and imports it.
+    ~~`worker/client_copy.py` names its client-folder copies by the same rule
+    and imports it.~~ **From 2026-12-01, item 85 revised, nothing in the client
+    folder uses it**: every writer there goes through `client_unique_path()`
+    below, which looks across the client. Its one production caller is
+    `file_review()`, under `Intellibills\\Review\\`.
     """
     destination = directory / f"{base_name}{suffix}"
     if not destination.exists():
@@ -166,8 +170,12 @@ def file_statement(
 
 
 def statement_destination(client_folder_name: str, tax_year: str, platform: str,
-                          week_ending: str, original_extension: str) -> Path:
+                          week_ending: str, original_extension: str,
+                          moving: Path | str | None = None) -> Path:
     r"""Where `file_statement()` puts a statement, with the folder made.
+
+    **`moving` is a client folder copy about to be moved here**, which does not
+    hold its own name against itself. Item 85 revised, 2026-12-01.
 
     Split out on 2026-11-27 by step 10br, so a kind change can MOVE a client
     folder copy into the same place a copy would have been written, rather than
@@ -185,7 +193,10 @@ def statement_destination(client_folder_name: str, tax_year: str, platform: str,
 
     ext = original_extension if original_extension.startswith(".") else f".{original_extension}"
     base_name = f"{platform_label(platform)}_{week_ending}"
-    return unique_path(destination_dir, base_name, ext)
+    # ~~unique_path(destination_dir, base_name, ext)~~ Across the client from
+    # 2026-12-01, item 85 revised: see `client_unique_path()` below.
+    return client_unique_path(client_folder_name, destination_dir, base_name, ext,
+                              moving=moving)
 
 
 #: The name Intellitax's WhatsApp router gives an attachment whose message
@@ -208,35 +219,110 @@ ATTACHMENT_FILENAME_LABELS = {
 }
 
 
-def attachment_filename(kind: str, original_filename: str,
-                        received_on: str | None) -> str:
+def attachment_filename(kind: str, original_filename: str) -> str:
     """The name a Bank Statement or Other Attachment takes in the client folder.
 
     **Item 85, Paul's decision of 2026-12-01.** Where the arrival name is the
     WhatsApp router's generated one, `WHATSAPP_GENERATED_NAME` above, it says
     nothing about the document, and every one a client sent landed as
     `whatsapp_+44..._1.pdf`, then `-2`, `-3`. Such a document is named
-    `Bank statement {received_on}.{ext}` or `Other attachment {received_on}.{ext}`,
+    ~~`Bank statement {received_on}.{ext}` or `Other attachment
+    {received_on}.{ext}`~~ `Bank statement{ext}` or `Other attachment{ext}`,
     keeping the extension it arrived with.
+
+    **No date, item 85 revised, Paul's decision of 2026-12-01**, in his words:
+    "Neither are helpful. So I'll just leave the date off. This will be dealt
+    with when we actually deal with bank statements." Neither the day the
+    email was sent nor the day the pipeline filed it said anything useful about
+    the document. A second one is told apart by `client_unique_path()`'s `-2`.
 
     **Every other name is returned unchanged**, because a real file name, such
     as `Driversnote-report-2026-11-22.pdf`, is often all there is to go on.
 
-    `received_on` is the London day it was received, `YYYY-MM-DD`, from
-    `worker.attachments.received_on()`. **With none, the arrival name is kept**
-    and a WARNING says so, rather than a day being invented.
+    ~~`received_on` is the London day it was received, `YYYY-MM-DD`, from
+    `worker.attachments.received_on()`. With none, the arrival name is kept
+    and a WARNING says so, rather than a day being invented.~~ The parameter
+    and `received_on()` went with the date.
     """
     if not WHATSAPP_GENERATED_NAME.fullmatch(original_filename or ""):
         return original_filename
-    if not received_on:
-        logger.warning(f"{original_filename} is the WhatsApp router's generated name, "
-                       f"but no received date was given, so it is filed under that name")
-        return original_filename
-    return f"{ATTACHMENT_FILENAME_LABELS[kind]} {received_on}{Path(original_filename).suffix}"
+    return f"{ATTACHMENT_FILENAME_LABELS[kind]}{Path(original_filename).suffix}"
+
+
+def client_document_names(client_folder_name: str, *, ignore=()) -> set[str]:
+    r"""Every file name already filed for this client, case folded. Item 85.
+
+    **What counts: the four folders the pipeline files a document into**,
+    `config.PIPELINE_OWNED_CLIENT_FOLDERS`, receipts, App Statements, Bank
+    Statements and Other Attachments, each read through the firm's own
+    template with every token taken as any folder, so every tax year and every
+    platform is included. A file there that the pipeline did not write counts
+    too: it is a document with that name all the same.
+
+    **What does not**: the client's Capture Reports, Workings and Handover Pack
+    folders, which hold reports and Desktop's own output rather than documents
+    the client sent, and any other client. Listed for the consultant session in
+    `2026-12-01_REPORT_claude_code_whatsapp_names_no_date.md`.
+
+    **Case folded** because Windows already treats `Bank statement.pdf` and
+    `bank statement.pdf` as one name within a folder, and the rule across
+    folders should not be looser than the rule inside one.
+
+    `ignore`: paths whose names are not counted, for a copy about to move.
+    """
+    client_dir = get_client_directory(client_folder_name)
+    skip = {str(Path(p)).casefold() for p in ignore if p}
+    names = set()
+    for key in config.PIPELINE_OWNED_CLIENT_FOLDERS:
+        pattern = "/".join("*" if any(t in segment for t in config.CLIENT_FOLDER_TOKENS)
+                           else glob.escape(segment)
+                           for segment in config.CLIENT_FOLDERS[key])
+        for path in client_dir.glob(f"{pattern}/*"):
+            if path.is_file() and str(path).casefold() not in skip:
+                names.add(path.name.casefold())
+    return names
+
+
+def client_unique_path(client_folder_name: str, directory: Path, base_name: str,
+                       suffix: str, *, moving: Path | str | None = None) -> Path:
+    """`base_name + suffix` in `directory`, or the first free `-2`, `-3` after
+    it, free across the whole client. Item 85 revised, Paul's decision of
+    2026-12-01: "no document should have the same name as another, whether it
+    be a named name or a file name."
+
+    ~~`unique_path()` looked in `directory` alone~~, so one name could sit in
+    two folders: Shaun Brzyski's bank statement and other attachment of
+    2026-12-01 were both `whatsapp_+447599736648_1.pdf`. **A name is free here
+    when no file in `directory` has it and `client_document_names()` does not
+    hold it.**
+
+    **`moving` is a client folder copy about to be moved to the result.** Its
+    own name is not held against it, or a change of kind keeping an arrival
+    name would make the document `-2` of itself.
+
+    `unique_path()` stays as it was for its one other production caller,
+    `file_review()`, whose folder is under `Intellibills\\Review\\` and not in
+    the client folder.
+    """
+    taken = client_document_names(client_folder_name, ignore=(moving,))
+    moving_key = str(Path(moving)).casefold() if moving else None
+
+    def free(path: Path) -> bool:
+        if path.name.casefold() in taken:
+            return False
+        return not path.exists() or str(path).casefold() == moving_key
+
+    destination = directory / f"{base_name}{suffix}"
+    index = 2
+    while not free(destination):
+        destination = directory / f"{base_name}-{index}{suffix}"
+        index += 1
+    return destination
 
 
 def attachment_destination(client_folder_name: str, kind: str,
-                           original_filename: str, received_on: str | None) -> Path:
+                           original_filename: str,
+                           moving: Path | str | None = None) -> Path:
     r"""Where a Bank Statement or an Other Attachment is copied, folder made.
 
     Step 10br. ~~`Clients\{client_folder_name}\IntelliBooks\Bank Statements\` or
@@ -251,15 +337,19 @@ def attachment_destination(client_folder_name: str, kind: str,
 
     ~~Under the original name~~ **Under the name `attachment_filename()` gives,
     from 2026-12-01, item 85**: the original name, except where it is the
-    WhatsApp router's generated one. `received_on` is required, so a caller
-    cannot leave the day out by accident; `tests/test_whatsapp_document_names.py`
-    asserts every production call passes it.
+    WhatsApp router's generated one. ~~`received_on` is required, so a caller
+    cannot leave the day out by accident~~ No day from item 85 revised.
+
+    **`-2`, `-3` across the client, not the folder alone**, by
+    `client_unique_path()`, item 85 revised. `moving` is a copy a change of
+    kind is moving here.
     """
     destination_dir = client_subfolder(client_folder_name,
                                        config.ATTACHMENT_CLIENT_FOLDERS[kind])
     destination_dir.mkdir(parents=True, exist_ok=True)
-    name = Path(attachment_filename(kind, original_filename, received_on))
-    return unique_path(destination_dir, name.stem, name.suffix)
+    name = Path(attachment_filename(kind, original_filename))
+    return client_unique_path(client_folder_name, destination_dir, name.stem, name.suffix,
+                              moving=moving)
 
 
 def file_review(

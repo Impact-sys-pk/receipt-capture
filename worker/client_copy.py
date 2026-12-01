@@ -102,8 +102,12 @@ import config
 # `_unique_path()` before that. A second copy of collision-avoidance logic is worse
 # than reaching for this one: the two would drift, and the half that drifts
 # first decides whether a second document is kept or silently lost.
-from worker.filing import unique_path, determine_tax_year, get_client_directory, \
-    normalise_supplier, client_subfolder
+#
+# ~~`unique_path()`~~ **`client_unique_path()` and `client_document_names()`
+# from 2026-12-01, item 85 revised**: the same rule, looking across every folder
+# the pipeline files into for the client rather than this one alone.
+from worker.filing import client_document_names, client_unique_path, determine_tax_year, \
+    get_client_directory, normalise_supplier, client_subfolder
 
 logger = logging.getLogger(__name__)
 
@@ -370,18 +374,27 @@ def _same_bytes(one: Path, other: Path) -> bool:
     return _digest(one) == _digest(other)
 
 
-def _existing_under(destination_dir: Path, base_name: str, suffix: str) -> list:
+def _existing_under(client_folder_name: str, destination_dir: Path, base_name: str,
+                    suffix: str) -> list:
     """Every file already using the name this document composed.
 
-    The contiguous run `unique_path()` walks: the plain name, then `-2`, `-3`
-    and so on until one is missing. Enumerated the same way it steps, so the
-    two cannot disagree about what a collision is.
+    The contiguous run ~~`unique_path()`~~ `client_unique_path()` walks: the
+    plain name, then `-2`, `-3` and so on until one is free. Enumerated the same
+    way it steps, so the two cannot disagree about what a collision is.
+
+    **From 2026-12-01, item 85 revised, a name held in another of the client's
+    folders does not end the run**, because `client_unique_path()` steps past
+    it. Without this, a receipt filed as `-2` because its plain name sat in
+    Other Attachments would not be found when its bytes came again, and a
+    resend would be written as `-3` beside it.
     """
+    held_elsewhere = client_document_names(client_folder_name)
     found = []
     candidate = destination_dir / f"{base_name}{suffix}"
     index = 2
-    while candidate.exists():
-        found.append(candidate)
+    while candidate.exists() or candidate.name.casefold() in held_elsewhere:
+        if candidate.exists():
+            found.append(candidate)
         candidate = destination_dir / f"{base_name}-{index}{suffix}"
         index += 1
     return found
@@ -525,13 +538,17 @@ def write_client_copy(
     base_name = f"{invoice_date}_{normalise_supplier(supplier)}_{gross:.2f}"
     suffix = Path(source_file).suffix
 
-    existing = _existing_under(destination_dir, base_name, suffix)
+    existing = _existing_under(client_folder_name, destination_dir, base_name, suffix)
     for candidate in existing:
         if _same_bytes(Path(source_file), candidate):
             return ClientCopy(path=candidate, written=False,
                               collided_with=[candidate])
 
-    destination = unique_path(destination_dir, base_name, suffix)
+    # ~~unique_path(destination_dir, base_name, suffix)~~ Across the client from
+    # 2026-12-01, item 85 revised, Paul's decision: no document shares a name
+    # with another in any folder the pipeline files into. The bytes check
+    # above stays in this folder: it asks whether THIS receipt is already here.
+    destination = client_unique_path(client_folder_name, destination_dir, base_name, suffix)
     shutil.copy2(source_file, destination)
     return ClientCopy(path=destination, written=True, collided_with=existing)
 

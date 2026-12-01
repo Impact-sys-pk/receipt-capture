@@ -288,6 +288,13 @@ class ClientFolderWritersTest(unittest.TestCase):
         # the published item the copy's place relative to the client folder.
         "worker/filing.py::statement_destination",
         "worker/filing.py::attachment_destination",
+        # **Item 85 revised, 2026-12-01, Paul's decision that no two documents
+        # for one client share a name.** Lists the names already in the four
+        # folders the pipeline files into, so `client_unique_path()` can step
+        # past one held in another folder. **It only READS the tree**, a glob
+        # of file names, and writes nothing; the writers that ask it are the
+        # three already above.
+        "worker/filing.py::client_document_names",
         "worker/attachments.py::_client_copy",
         # Step 10br. The one-off rename of `IntelliBooks\Statements\` to
         # `App Statements\`, run by hand with the pipeline stopped. It reads

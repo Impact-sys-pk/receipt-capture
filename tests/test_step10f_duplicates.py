@@ -260,9 +260,11 @@ class SemanticLookupIsScopedToTheClientTest(unittest.TestCase):
                 repo.close()
 
     def test_the_same_client_buying_it_twice_is_still_caught(self):
-        # Scoping must not switch the check off. `_signals_differ()` in
+        # Scoping must not switch the check off. ~~`_signals_differ()` in
         # worker/extraction_pipeline.py is what separates a genuine second
-        # purchase from a resend, and it is untouched by this sub-step.
+        # purchase from a resend, and it is untouched by this sub-step.~~
+        # Nothing separates them any more: `_signals_differ()` was deleted on
+        # 2026-12-01, item 87, and a genuine second purchase reaches review.
         with TempEnvironment():
             repo = Repository()
             try:
@@ -1140,11 +1142,13 @@ class ReferenceNumberCaseTest(unittest.TestCase):
             self.assertIn("reference numbers differ", self._note(second["receipt_id"]))
 
     def test_one_reference_number_missing_behaves_as_it_did(self):
-        """The absent case, and it falls through to the time comparison.
+        """The absent case. ~~It falls through to the time comparison.~~
 
-        Neither `and` in `_signals_differ()` changes, so a reading with no
+        ~~Neither `and` in `_signals_differ()` changes, so a reading with no
         reference number cannot veto anything: the times are both 12:30, the
-        comparison finds no difference, and the receipt is flagged.
+        comparison finds no difference, and the receipt is flagged.~~ **Item
+        87, 2026-12-01: nothing vetoes any more**, so the receipt is flagged
+        whatever either reading holds.
         """
         with TempEnvironment():
             first, second = self._two_readings(self.REF, None)
@@ -1194,16 +1198,18 @@ class ReferenceNumberCaseTest(unittest.TestCase):
         """The same matrix at the level of the function, table-driven.
 
         **Item 35, 2026-11-14: the function is `_differing_refs()` now**, which
-        says whether the note names two reference numbers. ~~`_signals_differ()`~~
+        says whether the note names two reference numbers. ~~`_signals_differ()`
         no longer reads them, so it answers False on every row here, where the
-        times are both 12:30, and that is asserted beside each row.
+        times are both 12:30, and that is asserted beside each row.~~
+        **`_signals_differ()` was deleted on 2026-12-01, item 87**, so that
+        assertion went with it.
 
         The pipeline tests above are the ones that matter, per the brief: they
         prove the receipt reaches `possible_duplicate` with `duplicate_of` set.
         This one is here because it enumerates the pairs cheaply, including
         both orders of every asymmetric pair, which the pipeline tests do not.
         """
-        from worker.extraction_pipeline import _differing_refs, _signals_differ
+        from worker.extraction_pipeline import _differing_refs
 
         cases = [
             (self.REF, self.REF, False, "identical"),
@@ -1273,10 +1279,9 @@ class ReferenceNumberCaseTest(unittest.TestCase):
                             is not None,
                             expected,
                             f"{new!r} against {dup!r}")
-                        self.assertIs(
-                            _signals_differ(self._ringgo(new), receipt_id, repo),
-                            False,
-                            f"{new!r} against {dup!r} vetoed the match")
+                        # ~~`_signals_differ(...)` is False on every row~~
+                        # Deleted 2026-12-01, item 87, with the function.
+                        # `tests/test_time_veto_removed.py` asserts it is gone.
             finally:
                 repo.close()
 

@@ -86,10 +86,13 @@ def _comparable_ref(value):
     few characters beyond their case, which is the guessing Paul ruled out.
 
     **Returns the empty string wherever there is nothing to compare**: None, an
-    empty string, and whitespace alone. `_signals_differ()` reads this value
-    for truth in an `and` guard, so all three cannot veto a match, and a
+    empty string, and whitespace alone. ~~`_signals_differ()` reads this value
+    for truth in an `and` guard, so all three cannot veto a match~~
+    `_differing_refs()` reads this value for truth in an `and` guard, so none
+    of the three is called a difference in the note, and a
     reference number that is three spaces is a reading that found none rather
-    than one that distinguishes two transactions.
+    than one that distinguishes two transactions. **`_signals_differ()` was
+    deleted on 2026-12-01, item 87**; see `_differing_times()` below.
 
     ~~`if not value: return None` and `or None` on the way out.~~ **Both
     dropped 2026-09-10 after a mutation survived.** `"   ".strip()` is already
@@ -103,7 +106,8 @@ def _comparable_ref(value):
     the schema it asks for says "string or null" without enforcing it, so a
     receipt numbered `01303` can come back as the JSON number 1303. `.strip()`
     on an int raises `AttributeError`, and nothing between here and the intake
-    loop catches one: the `try` below covers the time parse only. The bare
+    loop catches one: ~~the `try` below covers the time parse only~~ nothing
+    here is inside a `try`. The bare
     `!=` this replaced compared an int without complaint, so the coercion is
     what stops the fix introducing a crash the fault did not have. It changes
     type and not content, which is not the normalising Paul ruled out.
@@ -141,75 +145,116 @@ def _differing_refs(extraction, dup_extraction):
     return None
 
 
-def _signals_differ(extraction, dup_receipt_id: str, repo: Repository) -> bool:
-    """Check if extraction has distinguishing signals from a potential duplicate.
+def _comparable_time(value):
+    """One reading's receipt time as it is compared against another's. Item 87.
 
-    ~~Compares receipt_ref_number and receipt_time.~~ **Compares receipt_time
-    only, from 2026-11-14.** Returns True if the times differ, allowing the
-    same-amount receipt to be filed separately (not flagged as duplicate).
-
-    Returns True if:
-    - ~~Both have different ref_numbers (both non-empty and differ, compared
-      through `_comparable_ref()` above)~~
-    - Both have different receipt times (both non-empty and differ by >5 min)
-
-    Returns False if:
-    - Neither field differs, or fields are missing, or signals match
-
-    ## The reference-number veto is removed. Item 35, 2026-11-14
-
-    **Paul's decision: remove the veto, keep the receipt-time comparison, and
-    carry both reference numbers into the validation note**, which
-    `_differing_refs()` above supplies. It returned True as soon as both
-    readings carried a reference number and they differed, before this
-    function reached the time. On 2026-11-14 two readings of one Shell receipt
-    gave `16871102102` and `000013`, both real fields on it, the footer line
-    and `Receipt no.`: the model chose different fields rather than disagreeing
-    about one. The times were both 06:23 and the duplicate reached the books.
-
-    **The second time this comparison let one through**, the RingGo receipt
-    below being the first, and that fix narrowed the comparison without asking
-    whether the field should veto at all. **The trade, accepted by Paul**: a
-    `possible_duplicate` routes to review rather than refusing, so a false
-    positive costs one row to dismiss and a false negative is a double-counted
-    expense in a client's books.
-
-    **The reference numbers were compared with a bare `!=` until 2026-09-10**,
-    and a RingGo receipt sent twice, once as the PDF and once as a screen
-    capture of that PDF, read as `LBCAMRL-2021-09-04-01303` and
-    `LBcAMRL-2021-09-04-01303`. One character of case vetoed the match, so a
-    real duplicate validated `ok`, published, reached the books and was copied
-    into the client folder beside the first. Found by sub-step 10f.30's check 5
-    on Paul's machine, and it is the first thing that check produced.
+    `(hours, minutes)` where the value parses as `H:MM` or `HH:MM`, so `2:11`
+    and ` 02:11 ` are one time; otherwise the stripped text, so a reading the
+    model wrote another way is still compared as written. **The empty string
+    wherever there is nothing to compare**, None, empty and whitespace alone,
+    the same contract as `_comparable_ref()` above. `str()` for the same reason
+    as there: the model's JSON is not enforced.
     """
-    dup_extraction = repo.get_extraction_for_receipt(dup_receipt_id)
+    text = str(value if value is not None else "").strip()
+    try:
+        hours, minutes = text.split(":")
+        return int(hours), int(minutes)
+    except ValueError:
+        return text
+
+
+def _differing_times(extraction, dup_extraction):
+    """The two receipt times as read, where both are present and differ.
+
+    `(this reading's, the earlier receipt's)`, or None. **Item 87, Paul's
+    decision of 2026-12-01: they go into the validation note** of a receipt
+    flagged `possible_duplicate`, beside `_differing_refs()`'s reference
+    numbers. They decide nothing.
+
+    **No five-minute tolerance.** It existed to decide whether two purchases
+    were one, and nothing is decided here any more, so a person comparing the
+    readings against the paper is told of any difference.
+    """
     if not dup_extraction:
-        return False
+        return None
+    new = getattr(extraction, 'receipt_time', None)
+    old = dup_extraction.get('receipt_time')
+    if _comparable_time(new) != "" and _comparable_time(old) != "" \
+            and _comparable_time(new) != _comparable_time(old):
+        return str(new).strip(), str(old).strip()
+    return None
 
-    # ~~Check reference numbers~~ Removed 2026-11-14, item 35. See above.
 
-    # Check receipt times (HH:MM format)
-    time_new = getattr(extraction, 'receipt_time', None)
-    time_dup = dup_extraction.get('receipt_time')
-
-    if time_new and time_dup:
-        try:
-            # Parse HH:MM format
-            new_h, new_m = map(int, time_new.split(':'))
-            dup_h, dup_m = map(int, time_dup.split(':'))
-
-            # Calculate difference in minutes
-            new_mins = new_h * 60 + new_m
-            dup_mins = dup_h * 60 + dup_m
-            diff = abs(new_mins - dup_mins)
-
-            # If more than 5 minutes apart, treat as different transactions
-            if diff > 5:
-                return True
-        except (ValueError, AttributeError):
-            pass
-
-    return False
+# ## `_signals_differ()` is DELETED. Item 87, Paul's decision of 2026-12-01
+#
+# It was the last "distinguishing signal" between a receipt and an earlier one
+# that matched on supplier, date and amount within the client, and it compared
+# the receipt time alone after item 35: more than five minutes apart and the
+# match was cleared, the receipt stayed `ok` and published, and nothing was
+# logged. **On 2026-12-01 it cleared `3068602d` against `dc16f1ef`**, one Shell
+# Recharge receipt with one reference number, `GB202600269248`, read once as
+# 02:11 and once as 18:31. An overnight charging receipt prints a session
+# start, a session end and a third time, and the model chose different fields.
+# `2026-12-01_REPORT_claude_code_missed_possible_duplicate.md`.
+#
+# **The third duplicate a signal let through**: the RingGo reference by case
+# on 2026-09-10, the Shell Co-op reference by field on 2026-11-14, item 35, and
+# this. **The decision is item 35's, applied to the field it kept**: nothing
+# vetoes, and both times go into the note through `_differing_times()` above.
+# **The trade is the one Paul accepted then**: two genuine purchases matching on
+# supplier, date and amount, two identical parking sessions say, now both reach
+# review, and dismissing one costs a row, where a missed duplicate costs a
+# double-counted expense in a client's books.
+#
+# Its docstring follows as it stood, struck, because the reasoning in it is the
+# history of this check.
+#
+# ~~def _signals_differ(extraction, dup_receipt_id, repo) -> bool:~~
+# ~~Check if extraction has distinguishing signals from a potential duplicate.~~
+#
+# ~~Compares receipt_ref_number and receipt_time.~~ ~~**Compares receipt_time
+# only, from 2026-11-14.** Returns True if the times differ, allowing the
+# same-amount receipt to be filed separately (not flagged as duplicate).~~
+#
+# ~~Returns True if:~~
+# - ~~Both have different ref_numbers (both non-empty and differ, compared
+#   through `_comparable_ref()` above)~~
+# - ~~Both have different receipt times (both non-empty and differ by >5 min)~~
+#
+# ~~Returns False if:~~
+# - ~~Neither field differs, or fields are missing, or signals match~~
+#
+# ## The reference-number veto is removed. Item 35, 2026-11-14
+#
+# **Paul's decision: remove the veto, ~~keep the receipt-time comparison~~
+# (removed in its turn by item 87, 2026-12-01), and
+# carry both reference numbers into the validation note**, which
+# `_differing_refs()` above supplies. It returned True as soon as both
+# readings carried a reference number and they differed, before this
+# function reached the time. On 2026-11-14 two readings of one Shell receipt
+# gave `16871102102` and `000013`, both real fields on it, the footer line
+# and `Receipt no.`: the model chose different fields rather than disagreeing
+# about one. The times were both 06:23 and the duplicate reached the books.
+#
+# **The second time this comparison let one through**, the RingGo receipt
+# below being the first, and that fix narrowed the comparison without asking
+# whether the field should veto at all. **The trade, accepted by Paul**: a
+# `possible_duplicate` routes to review rather than refusing, so a false
+# positive costs one row to dismiss and a false negative is a double-counted
+# expense in a client's books.
+#
+# **The reference numbers were compared with a bare `!=` until 2026-09-10**,
+# and a RingGo receipt sent twice, once as the PDF and once as a screen
+# capture of that PDF, read as `LBCAMRL-2021-09-04-01303` and
+# `LBcAMRL-2021-09-04-01303`. One character of case vetoed the match, so a
+# real duplicate validated `ok`, published, reached the books and was copied
+# into the client folder beside the first. Found by sub-step 10f.30's check 5
+# on Paul's machine, and it is the first thing that check produced.
+#
+# ~~Its body read the earlier receipt's latest extraction, returned False where
+# there was none, and then parsed both `receipt_time` values as HH:MM and
+# returned True where they were more than 5 minutes apart. A missing or
+# unparseable time returned False, so it flagged.~~
 
 
 def _log_receipt(receipt_id, message_id, filename, action, firm_id, client_id=None, extraction_status=None,
@@ -398,24 +443,34 @@ def process_extraction_result(
         # and then takes `LIMIT 1`, so it would otherwise hand back a discarded
         # row while a live one existed.
         if dup and repo.is_published(dup) and not repo.is_discarded(dup):
-            # Check if distinguishing signals differ. ~~(ref_number,
-            # receipt_time)~~ The receipt time only, from item 35 of
+            # ~~Check if distinguishing signals differ. (ref_number,
+            # receipt_time) The receipt time only, from item 35 of
             # 2026-11-14; the reference numbers go into the note instead.
-            # Only flag as possible_duplicate if signals do NOT distinguish them
-            if not _signals_differ(extraction, dup, repo):
-                notes = [f"matches {dup[:8]}... (supplier, date, amount)"]
-                refs = _differing_refs(extraction, repo.get_extraction_for_receipt(dup))
-                if refs:
-                    notes.append(f"reference numbers differ: {refs[0]} on this "
-                                 f"reading, {refs[1]} on {dup[:8]}...")
-                # ~~`validation._replace(status=...) if hasattr(validation,
-                # '_replace') else type(validation)(...)`~~ Built directly,
-                # 2026-11-14, Paul's decision. `validate()` returns a
-                # `ValidationResult`, a dataclass with no `_replace`, so the
-                # first arm never ran, and it passed no notes: anything that
-                # reached it would have dropped the reference-number note.
-                validation = ValidationResult(status="possible_duplicate", notes=notes)
-                duplicate_of = dup
+            # Only flag as possible_duplicate if signals do NOT distinguish
+            # them~~ **No signal distinguishes them any more, item 87, Paul's
+            # decision of 2026-12-01**: a match on supplier, date and amount
+            # within the client is flagged whatever the two readings' times
+            # say, and both reference numbers and both times go into the note.
+            # `_signals_differ()` is deleted; the comment above
+            # `_differing_times()` carries why.
+            dup_extraction = repo.get_extraction_for_receipt(dup)
+            notes = [f"matches {dup[:8]}... (supplier, date, amount)"]
+            refs = _differing_refs(extraction, dup_extraction)
+            if refs:
+                notes.append(f"reference numbers differ: {refs[0]} on this "
+                             f"reading, {refs[1]} on {dup[:8]}...")
+            times = _differing_times(extraction, dup_extraction)
+            if times:
+                notes.append(f"receipt times differ: {times[0]} on this "
+                             f"reading, {times[1]} on {dup[:8]}...")
+            # ~~`validation._replace(status=...) if hasattr(validation,
+            # '_replace') else type(validation)(...)`~~ Built directly,
+            # 2026-11-14, Paul's decision. `validate()` returns a
+            # `ValidationResult`, a dataclass with no `_replace`, so the
+            # first arm never ran, and it passed no notes: anything that
+            # reached it would have dropped the reference-number note.
+            validation = ValidationResult(status="possible_duplicate", notes=notes)
+            duplicate_of = dup
 
     # Save extraction (append-only)
     extraction_id = str(uuid.uuid4())

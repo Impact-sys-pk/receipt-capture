@@ -12,7 +12,8 @@ different fields rather than disagreeing about one. **The second time this
 comparison has let a duplicate through**: the RingGo receipt of 10f.30's check 5
 was the first.
 
-**The decision.** Remove the veto, keep the receipt-time comparison, and carry
+**The decision.** Remove the veto, ~~keep the receipt-time comparison~~ (that
+went too, item 87, 2026-12-01, `tests/test_time_veto_removed.py`), and carry
 both differing reference numbers into the validation note so a flagged row
 says why. **The trade, accepted by Paul**: `possible_duplicate` routes to
 review rather than refusing, so a false positive costs one row to dismiss and a
@@ -127,13 +128,23 @@ class TwoReadingsTest(unittest.TestCase):
             self.assertEqual(second["status"], "possible_duplicate")
             self.assertNotIn("reference numbers differ", extraction["validation_notes"])
 
-    def test_the_receipt_time_still_separates_two_transactions(self):
-        """Kept, per the decision. Over five minutes apart is two purchases."""
+    def test_the_receipt_time_no_longer_separates_two_transactions(self):
+        """~~Kept, per the decision. Over five minutes apart is two purchases.~~
+        ~~`["ok", "ok"]` and no `duplicate_of`.~~
+
+        **Item 87, Paul's decision of 2026-12-01: the time veto went the way of
+        the reference one**, after it cleared one Shell Recharge receipt read
+        as 02:11 and 18:31. `tests/test_time_veto_removed.py` holds that
+        incident. Here both differences are named in the note."""
         with TempEnvironment():
-            (first, second), _ = self._two(shell(FOOTER, "06:23"),
-                                           shell(RECEIPT_NO, "14:10"))
-            self.assertEqual([first["status"], second["status"]], ["ok", "ok"])
-            self.assertIsNone(second["duplicate_of"])
+            (first, second), extraction = self._two(shell(FOOTER, "06:23"),
+                                                    shell(RECEIPT_NO, "14:10"))
+            self.assertEqual([first["status"], second["status"]],
+                             ["ok", "possible_duplicate"])
+            self.assertEqual(second["duplicate_of"], first["receipt_id"])
+            self.assertIn("reference numbers differ", extraction["validation_notes"])
+            self.assertIn("receipt times differ: 14:10 on this reading, 06:23 on",
+                          extraction["validation_notes"])
 
     def test_the_note_survives_whatever_validate_returns(self):
         """The dead branch, and why it was worse than dead. 2026-11-14.

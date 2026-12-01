@@ -43,7 +43,9 @@ from worker.attached import (
 )
 from worker.filing import (
     determine_tax_year,
-    file_statement,
+    # ~~file_statement,~~ Imported and never called from step 10br, and deleted
+    # from worker/filing.py on 2026-12-01, Paul's decision: "Delete it if it
+    # has no use."
     file_review,
     make_enriched_sidecar,
 )

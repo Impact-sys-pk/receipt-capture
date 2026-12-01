@@ -57,7 +57,11 @@ from resolution_fixtures import (  # noqa: E402
     rows,
 )
 from worker.database.repository import Repository  # noqa: E402
-from worker.filing import file_statement  # noqa: E402
+
+# ~~from worker.filing import file_statement~~ `file_statement()` is DELETED,
+# 2026-12-01, Paul's decision: "Delete it if it has no use." It had none:
+# step 10br moved every App Statement onto `record_attachment()` and
+# `statement_destination()`. `FileStatementIsGoneTest` below holds it gone.
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -95,89 +99,58 @@ def everything_under(root: Path):
                   for p in root.rglob("*") if p.is_file())
 
 
-class TheClientFolderCopyIsTheDocumentAloneTest(unittest.TestCase):
-    """`file_statement()` driven directly, which is where the write is."""
+# ~~class TheClientFolderCopyIsTheDocumentAloneTest~~ DELETED 2026-12-01 with
+# `file_statement()`, which it drove directly and which nothing else called.
+# Its five tests were: no data file beside the copy, the copy byte-identical,
+# one path returned, `-2` on a second copy of one week, and the
+# `enriched_sidecar` parameter gone. What still matters of them is asserted on
+# the real route by `ThroughTheRealPipelineTest` below and, for naming, by
+# `tests/test_client_wide_names.py` and `tests/test_attachments_stage_one.py`.
 
-    def call_it(self, name="uber_2026-04-05.pdf"):
-        source = config.RECEIPT_INBOX_ROOT / "CLIENT001" / name
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(STATEMENT_BYTES)
-        return file_statement(
-            source_file=source,
-            client_folder_name="Test Client",
-            tax_year="2025-26",
-            platform="uber",
-            week_ending="2026-04-05",
-            original_extension=".pdf",
-        )
 
-    def test_no_data_file_is_written_beside_it(self):
-        with TempEnvironment():
-            self.call_it()
-            self.assertEqual(
-                everything_under(config.CLIENTS_ROOT),
-                ["Test Client/Test Source/Platform/2025-26/Uber/"
-                 "Uber_2026-04-05.pdf"],
-                "a second file was written beside the statement, and 18.2b "
-                "says the copy in the client folder is the document alone")
+class FileStatementIsGoneTest(unittest.TestCase):
+    """`file_statement()` is deleted and nothing brings it back. 2026-12-01.
 
-    def test_the_document_is_still_written_and_is_byte_identical(self):
-        with TempEnvironment():
-            self.call_it()
-            landed = statements_dir() / "Uber_2026-04-05.pdf"
-            self.assertTrue(landed.exists())
-            self.assertEqual(landed.read_bytes(), STATEMENT_BYTES)
+    Paul's decision: "Delete it if it has no use." It had no production caller
+    once step 10br moved every App Statement onto `record_attachment()`, and a
+    second statement writer that never meets D21a or the client-wide name rule
+    is one import away from being used. Read off the syntax tree, so the
+    tombstone comment and this docstring do not count.
+    """
 
-    def test_it_returns_the_one_path_it_wrote(self):
-        """One value, because there is one file.
+    def production_files(self):
+        files = [REPO_ROOT / "app.py"]
+        files += sorted((REPO_ROOT / "worker").rglob("*.py"))
+        files += sorted(p for p in REPO_ROOT.glob("*.py") if p.name != "app.py")
+        return files
 
-        A signature returning a second path would name a file this function no
-        longer writes, and the one caller unpacked exactly that value and never
-        used it.
-        """
-        with TempEnvironment():
-            result = self.call_it()
-            self.assertIsInstance(result, Path)
-            self.assertEqual(result, statements_dir() / "Uber_2026-04-05.pdf")
+    def test_no_function_of_that_name_is_defined_or_imported(self):
+        found = []
+        for path in self.production_files():
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                        and node.name == "file_statement":
+                    found.append(f"{path.name}:{node.lineno} defines it")
+                elif isinstance(node, ast.ImportFrom) \
+                        and any(a.name == "file_statement" for a in node.names):
+                    found.append(f"{path.name}:{node.lineno} imports it")
+        self.assertEqual(found, [])
 
-    def test_the_collision_suffix_still_works_on_the_document(self):
-        """`unique_path()` is untouched: two statements for one week are two
-        documents and the second gets a `-2`."""
-        with TempEnvironment():
-            first = self.call_it()
-            second = self.call_it(name="uber_2026-04-05-again.pdf")
-            # D13 and D14, 2026-11-29: `Uber` in the folder and the filename.
-            self.assertEqual(first.name, "Uber_2026-04-05.pdf")
-            self.assertEqual(second.name, "Uber_2026-04-05-2.pdf")
-            self.assertEqual(
-                everything_under(config.CLIENTS_ROOT),
-                ["Test Client/Test Source/Platform/2025-26/Uber/"
-                 "Uber_2026-04-05-2.pdf",
-                 "Test Client/Test Source/Platform/2025-26/Uber/"
-                 "Uber_2026-04-05.pdf"])
+    def test_the_module_has_no_such_attribute(self):
+        from worker import filing
 
-    def test_the_enriched_sidecar_parameter_is_gone(self):
-        """It existed only to be written into the file that is no longer
-        written, so it is deleted rather than left dead.
-
-        The same reasoning `worker\\filing.py` already carries for
-        `file_receipt()`: a parameter nothing reads is one edit away from
-        looking as though it does something.
-        """
-        import inspect
-
-        parameters = list(inspect.signature(file_statement).parameters)
-        self.assertEqual(
-            parameters,
-            ["source_file", "client_folder_name", "tax_year", "platform",
-             "week_ending", "original_extension"])
+        self.assertFalse(hasattr(filing, "file_statement"))
 
 
 class ThroughTheRealPipelineTest(unittest.TestCase):
     """The whole intake path, because the write is reached from `process_once()`.
 
-    `file_statement()` has exactly one production caller, the statement branch
-    of the folder-intake loop, enumerated from the syntax tree.
+    ~~`file_statement()` has exactly one production caller, the statement
+    branch of the folder-intake loop, enumerated from the syntax tree.~~ **From
+    step 10br the statement branch hands every App Statement to
+    `record_attachment()`, and `file_statement()` was deleted on 2026-12-01
+    with no caller left.** This class is now the only test of the statement
+    copy in this file, and it drives the real route.
 
     **`StatementCopyTest` in `tests/test_step10d_routing.py` is the neighbour**
     and it was here first: 10d.55 and 10d.56 gave a statement its document
@@ -261,14 +234,16 @@ class AnExistingSidecarIsLeftAloneTest(unittest.TestCase):
             sidecar.write_text(json.dumps({"type": "statement"}),
                                encoding="utf-8")
 
-            source = config.RECEIPT_INBOX_ROOT / "CLIENT001" / "new.pdf"
-            source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_bytes(STATEMENT_BYTES)
-            file_statement(
-                source_file=source, client_folder_name="Test Client",
-                tax_year="2025-26", platform="uber",
-                week_ending="2026-04-05", original_extension=".pdf")
+            # ~~file_statement(...) driven directly~~ Through the real route
+            # from 2026-12-01, when `file_statement()` was deleted: one poll
+            # filing a new statement into the same folder. The decision tested
+            # is about the folder, not about that function.
+            ThroughTheRealPipelineTest.drive(self, "new.pdf")
 
+            self.assertEqual(everything_under(legacy),
+                             ["Uber_2026-04-05.pdf", "uber_2026-03-29.pdf",
+                              "uber_2026-03-29.pdf.json"],
+                             "the new statement was not filed beside the old ones")
             self.assertTrue(sidecar.exists(),
                             "an existing sidecar was removed, and Paul's "
                             "decision was to leave them alone")

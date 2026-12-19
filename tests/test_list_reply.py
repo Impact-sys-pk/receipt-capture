@@ -93,13 +93,97 @@ class TheExtractorTest(unittest.TestCase):
         self.assertEqual(self._raised("```json\n" + FOUR + "\n```").note,
                          MULTIPLE_RECEIPTS_NOTE)
 
-    def test_an_empty_list_or_a_list_of_one_is_not_called_several(self):
-        for reply in ("[]", '[{"supplier_name": "Shell"}]'):
+    def test_an_empty_list_is_not_called_several(self):
+        """~~An empty list or a list of one~~ **The empty list only, from
+        2026-12-19.** A list of one is now read as its object, amendment 662,
+        and is held by `AListOfOneIsItsObjectTest` below. An empty list still
+        raises, with the generic note and not the several-receipts one; brief
+        `PROMPT_claude_code_2026-12-19_single_object_list.md` leaves it
+        undecided and it is unchanged."""
+        self.assertNotEqual(self._raised("[]").note, MULTIPLE_RECEIPTS_NOTE)
+
+    def test_a_list_of_one_thing_that_is_not_an_object_is_not_unwrapped(self):
+        """Only an OBJECT in a list of one is a receipt's fields."""
+        # `[[{}, {}]]` is the case that tells: unwrapped, it would become a list
+        # of two and be called several receipts.
+        for reply in ('["Shell"]', "[42]", "[[]]", "[null]", "[[{}, {}]]"):
             with self.subTest(reply=reply):
                 self.assertNotEqual(self._raised(reply).note, MULTIPLE_RECEIPTS_NOTE)
 
     def test_the_note_states_no_count(self):
         self.assertFalse(any(ch.isdigit() for ch in MULTIPLE_RECEIPTS_NOTE))
+
+
+#: One receipt's full fields. Shell Co-op Harborne, 24 August, as amendment 589
+#: records the document: net 54.42, VAT 10.88, gross 65.30.
+ONE = {
+    "supplier_name": "Shell Co-op Harborne", "invoice_date": "2026-08-24",
+    "invoice_date_raw": "24/08/26", "net_amount": 54.42, "vat_amount": 10.88,
+    "gross_amount": 65.30, "receipt_ref_number": "4471", "receipt_time": "09:14",
+    "details": None,
+    "line_items": [{"description": "Diesel", "amount": 54.42}],
+    "currency": "GBP",
+}
+BARE = json.dumps(ONE, indent=4)
+LIST_OF_ONE = json.dumps([ONE], indent=4)
+
+
+class AListOfOneIsItsObjectTest(unittest.TestCase):
+    """A JSON array holding exactly one object is read as that object.
+    Amendment 662, Paul's "yes", 2026-12-19, brief
+    `PROMPT_claude_code_2026-12-19_single_object_list.md`.
+
+    **The comparison is with the same object returned on its own**, field by
+    field, rather than with expected values, so the test says what the brief
+    says: the receipt goes on exactly as it would have.
+    """
+
+    def setUp(self):
+        from chart_fixtures import TempChartBundle
+
+        fd, self.path = tempfile.mkstemp(suffix=".jpg")
+        os.write(fd, b"not really a jpeg")
+        os.close(fd)
+        self.addCleanup(os.remove, self.path)
+        # Post-processing reads the published VAT rate table.
+        bundle = TempChartBundle()
+        bundle.__enter__()
+        self.addCleanup(bundle.__exit__, None, None, None)
+
+    def _read(self, reply):
+        return _FakeVision(reply).extract(self.path, "x.jpg")
+
+    def test_every_field_is_what_the_bare_object_gives(self):
+        for reply in (LIST_OF_ONE, "```json\n" + LIST_OF_ONE + "\n```"):
+            with self.subTest(fenced=reply.startswith("```")):
+                listed, bare = self._read(reply), self._read(BARE)
+                for field in ("supplier_name", "invoice_date", "net_amount",
+                              "vat_amount", "gross_amount", "details", "currency",
+                              "engine", "receipt_ref_number", "receipt_time",
+                              "line_items"):
+                    with self.subTest(field=field):
+                        self.assertEqual(getattr(listed, field), getattr(bare, field))
+                self.assertEqual(listed.supplier_name, "Shell Co-op Harborne")
+                self.assertEqual(listed.gross_amount, 65.30)
+
+    def test_the_reply_stored_is_the_reply_the_model_sent(self):
+        """The list, not the object taken out of it. `raw_response` is the
+        evidence of what the model read."""
+        self.assertEqual(self._read(LIST_OF_ONE).raw_response, LIST_OF_ONE)
+
+    def test_a_stored_list_is_still_not_usable_to_the_retry_sweep(self):
+        """So no existing receipt is re-read on the next version change.
+        The brief requires this to stay true."""
+        from worker.extraction.stored_reply import reply_is_usable
+        self.assertFalse(reply_is_usable(LIST_OF_ONE))
+        self.assertFalse(reply_is_usable(FOUR))
+        self.assertTrue(reply_is_usable(BARE))
+
+    def test_two_or_more_still_get_the_several_receipts_note(self):
+        """The two-or-more path is untouched; item 92 changes it."""
+        with self.assertRaises(ExtractionReplyError) as caught:
+            self._read(json.dumps([ONE, ONE]))
+        self.assertEqual(caught.exception.note, MULTIPLE_RECEIPTS_NOTE)
 
 
 class TheOperatorCanTellTheTwoApartTest(unittest.TestCase):
@@ -132,6 +216,19 @@ class TheOperatorCanTellTheTwoApartTest(unittest.TestCase):
         self.assertEqual(item["validation_status"], "failed")
         self.assertEqual(item[NOTES_KEY], [MULTIPLE_RECEIPTS_NOTE])
         self.assertEqual(extraction["raw_response"], FOUR)
+
+    def test_a_list_of_one_goes_on_as_the_bare_object_does(self):
+        """Amendment 662. The same status and the same notes as the object
+        on its own, through the inbox route, and never the untrue
+        `missing supplier_name`."""
+        listed_calls, listed, _, listed_item = self._item_notes(LIST_OF_ONE)
+        _, bare, _, bare_item = self._item_notes(BARE)
+        self.assertEqual(listed_calls, 1)
+        self.assertEqual(listed["status"], bare["status"])
+        self.assertEqual(listed_item["validation_status"], bare_item["validation_status"])
+        self.assertEqual(listed_item[NOTES_KEY], bare_item[NOTES_KEY])
+        self.assertNotIn("missing supplier_name", listed_item[NOTES_KEY])
+        self.assertNotEqual(listed["status"], "failed")
 
     def test_an_unreadable_image_gets_a_different_note(self):
         _, receipt, _, item = self._item_notes("I can't read this image.")

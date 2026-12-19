@@ -209,6 +209,16 @@ class OpenAIVisionExtractor(BaseExtractor):
             except json.JSONDecodeError:
                 logger.warning(f"Non-JSON response for {filename}: {raw}")
                 parsed = {}
+            # A list holding exactly one object is that object. Amendment 662,
+            # Paul's "yes", 2026-12-19: before this it fell past the guard below
+            # into the .get() calls, raised, and the receipt failed with a
+            # "missing supplier_name" note that was untrue. More likely since
+            # MULTIPLE_RECEIPTS_INSTRUCTION, which talks about arrays.
+            # `raw` is untouched, so the stored reply is still the list and the
+            # retry sweep still reads it as not usable. An empty list, and a
+            # list of one thing that is not an object, are left as they were.
+            if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+                parsed = parsed[0]
             # A list of several entries is what a photo of more than one receipt
             # produced on 2026-11-15, part 3 of the raised-extraction brief. It
             # fails here with a note the operator can act on, rather than on the

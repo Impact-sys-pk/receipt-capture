@@ -504,7 +504,7 @@ IMAP_PORT=993
 IMAP_USERNAME=capture@lastingimpact.co.uk
 IMAP_PASSWORD=your_password
 OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-4o  (optional, defaults to gpt-4o)
+OPENAI_MODEL=gpt-6-luna  (optional, defaults to gpt-6-luna; must accept reasoning_effort)
 POLL_INTERVAL_SECONDS=300  (optional, check for new receipts every 300 seconds)
 PREFER_DAYFIRST=1  (optional, 1 = prefer DD/MM date format, 0 = MM/DD)
 ```

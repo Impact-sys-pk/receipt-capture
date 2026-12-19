@@ -349,7 +349,8 @@ class DeterminismTest(unittest.TestCase):
                     "completions.parse"):
                 self.assertEqual(
                     {k.arg for k in node.keywords},
-                    {"model", "messages", "response_format", "temperature", "seed"})
+                    {"model", "messages", "response_format", "temperature", "seed",
+                     "reasoning_effort"})
 
 
 # ---------------------------------------------------------------------------

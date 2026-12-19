@@ -33,6 +33,37 @@ _SYSTEM_PROMPT = """You are a receipt data extractor. Extract the following fiel
 For amounts use numbers only, no currency symbols. Use null for any field that cannot be determined.
 For line_items, give one object per item line: "description" is the line as printed WITHOUT its amount, and "amount" is the line amount as a number. For "MILK SEMI SKIMMED 2L 1.45" that is {"description": "MILK SEMI SKIMMED 2L", "amount": 1.45}. Where a line shows no amount, use null for the amount rather than 0. Do not include subtotal, VAT, total, change or payment lines. Where the document has no itemised lines, use null for line_items. List at most 40 lines; if there are more, list the first 40."""
 
+#: Amendment 660's wording, measured there on Paul's 69 receipts and the photo
+#: of four, and added to the prompt by the brief of 2026-12-19 exactly as
+#: written. **Do not reword it**: a different sentence is an unmeasured one.
+#: Until item 92 is built, a reply that obeys it with two or more objects still
+#: fails below with `MULTIPLE_RECEIPTS_NOTE`.
+MULTIPLE_RECEIPTS_INSTRUCTION = "An image may show more than one separate receipt. If it does, return a JSON array holding one object per receipt, in the format above, in the order the receipts appear, and include every receipt you can see. If the image shows one receipt, return one JSON object on its own, with no array around it."
+
+_SYSTEM_PROMPT = _SYSTEM_PROMPT + "\n" + MULTIPLE_RECEIPTS_INSTRUCTION
+
+#: No thinking. Paul's decision of 2026-12-19, amendment 660: the call sends
+#: `reasoning_effort="none"`. Leaving it out is "thinking", the model's default.
+EXTRACTION_REASONING_EFFORT = "none"
+
+#: The reply ceiling, sent as `max_completion_tokens`. Paul confirmed 25,000 on
+#: 2026-12-19, amendment 661.
+#:
+#: **Why so far above any reply.** On gpt-6-luna the cap covers the hidden
+#: reasoning as well as the answer, and a reply that hits it comes back empty
+#: and is still billed. Amendment 659 reran the five receipts that had gone past
+#: 1,500 with the cap at 1,500: two shrank their reasoning and answered, three
+#: spent all 1,500 reasoning and returned nothing. **An unused ceiling is not
+#: billed**, since the reply is charged at the tokens actually generated, so a
+#: high one costs nothing on an ordinary receipt and a tight one loses whole
+#: receipts. Amendment 659 records 25,000 as OpenAI's own starting reserve. With no thinking
+#: nothing across the 69 receipts came near 1,500.
+#:
+#: ~~`max_tokens=1500`~~, raised from 500 on 2026-09-05 when `line_items` was
+#: added to the prompt, so a supermarket receipt was not cut off mid-JSON.
+#: gpt-6-luna rejects `max_tokens`; `max_completion_tokens` replaces it.
+EXTRACTION_MAX_COMPLETION_TOKENS = 25000
+
 _IMAGE_MIME = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
     ".png": "image/png", ".gif": "image/gif",
@@ -151,17 +182,10 @@ class OpenAIVisionExtractor(BaseExtractor):
                     ],
                 },
             ],
-            # Raised from 500 on 2026-09-05, when line_items was added to the
-            # prompt above. 500 fitted the nine scalar fields with room to spare
-            # and does not fit them plus up to 40 item lines: a supermarket
-            # receipt would have been truncated mid-JSON, json.loads() would
-            # have raised, and `parsed` would have fallen back to {}, so EVERY
-            # field would have come back null and the receipt would have failed
-            # validation. That is a regression this change would have caused, so
-            # the ceiling moves with it. It is a ceiling and not a spend: the
-            # reply is billed at the tokens actually generated, and a receipt
-            # with no item lines costs what it did before.
-            max_tokens=1500,
+            # No thinking, and a ceiling of 25,000 that covers hidden reasoning
+            # as well as the answer. Why each, at the two constants above.
+            reasoning_effort=EXTRACTION_REASONING_EFFORT,
+            max_completion_tokens=EXTRACTION_MAX_COMPLETION_TOKENS,
         )
 
         raw = response.choices[0].message.content

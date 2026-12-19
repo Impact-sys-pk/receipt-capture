@@ -478,7 +478,13 @@ IMAP_PASSWORD = _required(
 # than failing at the first receipt with a KeyError naming no file.
 OPENAI_API_KEY = _required(
     "OPENAI_API_KEY", "It is the key every extraction is billed to.")
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o")
+# One model for both OpenAI calls, the receipt reader and layer 5. gpt-4o until
+# 2026-12-19: OpenAI retires it from the API on 14 January 2027 and names
+# gpt-6-luna as the replacement, amendment 659. **The two calls send their own
+# reasoning setting in code**, so this name is the only thing they share, and
+# both send `reasoning_effort`, which gpt-4o never took: a model set here must
+# accept it.
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6-luna")
 
 # Which extraction provider the factory builds. Must be a key in
 # worker/extraction/factory.py's registry; an unrecognised name fails loudly

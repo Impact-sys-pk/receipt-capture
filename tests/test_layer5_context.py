@@ -80,11 +80,13 @@ class _PromptRecorder:
     def completions(self):
         return self
 
-    def parse(self, *, model, messages, response_format, temperature, seed):
+    def parse(self, *, model, messages, response_format, temperature, seed,
+              reasoning_effort):
         _PromptRecorder.prompts.append(messages[0]["content"])
         _PromptRecorder.calls.append({
             "model": model, "response_format": response_format,
             "temperature": temperature, "seed": seed,
+            "reasoning_effort": reasoning_effort,
         })
         # Item 55, 2026-11-16: looks_capital is a required field of the reply,
         # so the stub answers it, as the real model must. ~~code and name only~~
@@ -288,8 +290,13 @@ class ExtractionCarriesLineItemsTest(unittest.TestCase):
         # 500 tokens fitted nine scalar fields and does not fit them plus 40
         # item lines. A truncated reply is not JSON, json.loads() raises, and
         # every field comes back null. This is the guard on that.
+        # ~~max_tokens=1500~~ 2026-12-19: gpt-6-luna rejects `max_tokens`, and
+        # the cap is now `max_completion_tokens`, 25,000, amendment 661. What is
+        # sent is asserted in tests/test_gpt_6_luna_parameters.py.
         from worker.extraction import openai_vision
-        self.assertIn("max_tokens=1500", inspect.getsource(openai_vision.OpenAIVisionExtractor))
+        self.assertGreaterEqual(openai_vision.EXTRACTION_MAX_COMPLETION_TOKENS, 1500)
+        self.assertIn("max_completion_tokens=EXTRACTION_MAX_COMPLETION_TOKENS",
+                      inspect.getsource(openai_vision.OpenAIVisionExtractor))
 
     def test_they_are_stored_on_the_extraction(self):
         """~~Nothing stores them.~~ **Reversed 2026-09-12 by step 10p part one,

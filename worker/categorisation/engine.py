@@ -156,6 +156,15 @@ CLASSIFIER_TEMPERATURE = 0
 #: discovered later from two answers that should have matched.
 CLASSIFIER_SEED = 20260912
 
+#: No thinking, always. **Its own constant and not the extractor's**, so the
+#: receipt reader's setting can change without reaching this call. Amendment 659:
+#: the two settings above are only safe to send at no thinking, because OpenAI's
+#: deployment checklist says to remove `temperature` when reasoning effort is
+#: not `none`, and without them this call does not answer the same twice, which
+#: is Paul's decision of 2026-09-12, amendment 340. Moved to gpt-6-luna on
+#: 2026-12-19; gpt-4o took no reasoning setting at all.
+CLASSIFIER_REASONING_EFFORT = "none"
+
 
 class CategorisationEngine:
     """
@@ -595,6 +604,7 @@ either way."""
                 # wrong on a parking payment.
                 temperature=CLASSIFIER_TEMPERATURE,
                 seed=CLASSIFIER_SEED,
+                reasoning_effort=CLASSIFIER_REASONING_EFFORT,
             )
 
             # Parse and validate response

@@ -2688,7 +2688,14 @@ def process_once():
             if intake.sidecar:
                 asserted = {k: intake.sidecar.get(k) for k in ("supplier_name", "invoice_date", "net_amount", "vat_amount", "gross_amount", "client_id") if k in intake.sidecar}
                 if asserted:
-                    # Will be used in shared function to detect mismatches
+                    # ~~Will be used in shared function to detect mismatches~~
+                    # Corrected 2026-12-19: nothing compares a reading against
+                    # these. process_extraction_result() writes them into the
+                    # published item as `asserted`, through
+                    # make_enriched_sidecar(). On a photo that splits they are
+                    # a note instead, process_several_receipts(). Read from the
+                    # sidecar's top level only; the phone app's nested
+                    # `asserted` key is not read here.
                     asserted_values = asserted
 
             try:

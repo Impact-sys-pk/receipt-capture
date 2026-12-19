@@ -530,7 +530,14 @@ class OneCallSiteTest(unittest.TestCase):
             f"{[c.lineno for c in calls]}; one receipt is one line")
 
     def test_the_event_log_call_passes_a_review_reason(self):
-        call, = self._calls_to(self.pipeline, "_log_receipt")
+        # ~~The module's one `_log_receipt()` call~~ The one inside
+        # `process_extraction_result()`, 2026-12-19: item 92 added a second in
+        # `process_several_receipts()`, writing the `created` event for records
+        # 2 to N, which has no review reason to pass.
+        function = next(node for node in ast.walk(self.pipeline)
+                        if isinstance(node, ast.FunctionDef)
+                        and node.name == "process_extraction_result")
+        call, = self._calls_to(function, "_log_receipt")
         keywords = {keyword.arg for keyword in call.keywords}
         self.assertIn(
             "review_reason", keywords,

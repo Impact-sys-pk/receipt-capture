@@ -27,10 +27,13 @@ from worker.email.reader import fetch_attachments, fetch_new_messages, move_emai
 from worker.email.reader import MailFolderError, ensure_mail_folders
 from worker.email.alerts import send_no_attachment_alert, send_unknown_sender_alert
 from worker.extraction.factory import get_extractor
+from worker.extraction.base import SeveralReceipts
 from worker.extraction.retry_helper import extract_with_transient_retry
 from worker.extraction.stored_reply import reply_is_usable
 from worker.client_copy import copy_for_published_receipt
-from worker.extraction_pipeline import process_extraction_result, raised_extraction
+from worker.extraction_pipeline import (process_extraction_result,
+                                        process_several_receipts,
+                                        raised_extraction)
 from worker.capital import note_for, referral_for
 from worker.intake.folder_reader import EMAIL_SOURCE, scan_inbox
 from worker.logging_setup import LOG_FORMAT, attach_log_handler, console_handler
@@ -635,6 +638,19 @@ def _change_to_receipt(repo, engine, extractor, stats, run_id, pipeline_version)
         try:
             extraction = extract_with_transient_retry(extractor, file_path, record["filename"])
             status, _filed = process_extraction_result(extraction=extraction, **arguments)
+        except SeveralReceipts as several:
+            # Item 92, amendment 662: several receipts off one image, one
+            # record each, all for Review. Before the catch-all, which would
+            # otherwise fail the photograph whole, as the sweep still does.
+            per_image = {k: v for k, v in arguments.items()
+                         if k not in ("receipt_id", "repo")}
+            statuses = process_several_receipts(
+                several, receipt_id=document_id, engine_name=extractor.name,
+                repo=repo, **per_image)
+            return attachments.ChangeKindOutcome(
+                config.CHANGE_KIND_ACTION, document_id,
+                f"Changed to a receipt and read as {len(statuses)} receipts "
+                f"off one image, each for Review.")
         except Exception as exc:
             if repo.get_extraction_for_receipt(document_id) is not None:
                 # F3's rule: the row written before the raise is the record of
@@ -2292,6 +2308,21 @@ def process_once():
                         # path worked out for itself, which is the point: there
                         # was no reason for two answers to the same question.
                         email_outcomes.append(status)
+                    except SeveralReceipts as several:
+                        # Item 92, amendment 662: several receipts off one image, one
+                        # record each, all for Review. Before the catch-all, which would
+                        # otherwise fail the photograph whole, as the sweep still does.
+                        email_outcomes.extend(process_several_receipts(
+                            several, receipt_id=receipt_id,
+                            engine_name=extractor.name, repo=repo,
+                            file_path=file_path, filename=filename,
+                            firm_id=firm_id, client_id=client_id,
+                            source=EMAIL_SOURCE, message_id=message_id,
+                            attachment_id=att_id, file_hash=file_hash,
+                            asserted_values=None,
+                            categorisation_engine=engine, stats=stats,
+                            run_id=run_id,
+                            pipeline_version=pipeline_version))
                     except Exception as exc:
                         logger.error(f"extraction failed {receipt_id[:8]}... [{filename}]: {exc}", exc_info=True)
                         # 2026-11-15, the same as the capture route: a raise
@@ -2684,6 +2715,20 @@ def process_once():
                     pipeline_version=pipeline_version
                 )
 
+            except SeveralReceipts as several:
+                # Item 92, amendment 662: several receipts off one image, one
+                # record each, all for Review. Before the catch-all, which would
+                # otherwise fail the photograph whole, as the sweep still does.
+                process_several_receipts(
+                    several, receipt_id=receipt_id,
+                    engine_name=extractor.name, repo=repo,
+                    file_path=file_path, filename=intake.filename,
+                    firm_id=receipt_firm_id, client_id=receipt_client_id,
+                    source=intake.source, message_id=None,
+                    attachment_id=None, file_hash=None,
+                    asserted_values=asserted_values,
+                    categorisation_engine=engine, stats=stats,
+                    run_id=run_id, pipeline_version=pipeline_version)
             except Exception as exc:
                 logger.error(f"capture extraction failed {receipt_id[:8]}... [{intake.filename}]: {exc}", exc_info=True)
                 # 2026-11-15. A raise BEFORE process_extraction_result() wrote a
@@ -2946,6 +2991,21 @@ def process_once():
                     # the loop. This was a four-branch move inside the loop.
                     email_outcomes.append(status)
 
+                except SeveralReceipts as several:
+                    # Item 92, amendment 662: several receipts off one image, one
+                    # record each, all for Review. Before the catch-all, which would
+                    # otherwise fail the photograph whole, as the sweep still does.
+                    email_outcomes.extend(process_several_receipts(
+                        several, receipt_id=receipt_id,
+                        engine_name=extractor.name, repo=repo,
+                        file_path=file_path, filename=filename,
+                        firm_id=firm_id, client_id=client_id,
+                        source=EMAIL_SOURCE, message_id=message_id,
+                        attachment_id=att_id, file_hash=file_hash,
+                        asserted_values=None,
+                        categorisation_engine=engine, stats=stats,
+                        run_id=run_id,
+                        pipeline_version=pipeline_version))
                 except Exception as exc:
                     logger.error(f"extraction failed {receipt_id[:8]}... [{filename}]: {exc}", exc_info=True)
                     # 2026-11-15, the same as the capture route: a raise before

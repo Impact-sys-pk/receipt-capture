@@ -8,7 +8,7 @@ import time
 import logging
 from pathlib import Path
 
-from worker.extraction.base import ExtractionReplyError
+from worker.extraction.base import ExtractionReplyError, SeveralReceipts
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,14 @@ def extract_with_transient_retry(extractor, file_path: Path, filename: str, max_
     for attempt in range(1, max_retries + 1):
         try:
             return extractor.extract(str(file_path), filename)
+        except SeveralReceipts as several:
+            # Item 92. Not a failure and not retried: the reply was read, as
+            # several receipts. INFO rather than the ERROR below, which would
+            # report a photo of four as a fault. Permanent all the same, so a
+            # caller that does not split, the automatic sweep, meets the
+            # several-receipts note exactly as before.
+            logger.info(f"the reply holds {len(several.readings)} receipts off one image")
+            raise
         except Exception as exc:
             if is_permanent(exc):
                 logger.error(f"extraction failed and is not retried, a second attempt "

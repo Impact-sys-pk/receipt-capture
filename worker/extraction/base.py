@@ -52,6 +52,10 @@ class ExtractionResult:
 #: `validate()`'s `missing supplier_name` and the rest, because the two need
 #: different actions. **No count**: nothing establishes that one entry is one
 #: receipt. Part 3 of the raised-extraction brief.
+#:
+#: **From 2026-12-19, item 92, the fallback only.** It is the note
+#: `SeveralReceipts` carries, so a caller that does not split meets it; the
+#: arrival routes split instead and each record carries `split_note()`.
 MULTIPLE_RECEIPTS_NOTE = (
     "this image appears to hold more than one receipt: the reader returned "
     "several entries where it reads one receipt. Send each receipt as its own image"
@@ -76,6 +80,49 @@ class ExtractionReplyError(Exception):
         super().__init__(message)
         self.raw_response = raw_response
         self.note = note
+
+
+class SeveralReceipts(ExtractionReplyError):
+    """The reply was a list of two or more receipts off one image. Item 92.
+
+    Paul, 2026-12-19: "I want 4 records from a 4 receipt photograph, 3 records
+    from a 3 receipt photograph, 2 records from a 2 receipt photograph, 8
+    records from an 8 receipt photograph". Amendment 662.
+
+    **A subclass of `ExtractionReplyError`, carrying `MULTIPLE_RECEIPTS_NOTE`,
+    on purpose.** A caller that does not know about item 92 meets exactly what
+    it met before: a permanent reply error, not retried, failing the one
+    receipt with that note. **That caller is the automatic sweep**, and it must
+    never split a receipt that already exists (requirement 9 of the brief), so
+    it is left not knowing. The arrival routes catch this first and make one
+    record per entry, through `process_several_receipts()` in
+    `worker/extraction_pipeline.py`.
+
+    `readings` holds one entry per object, in the order the reader gave them:
+    an `ExtractionResult`, or the exception that object raised when it was
+    read. One unreadable object does not take the others down. Every reading's
+    `raw_response` is the whole reply, so each record's stored reply is the
+    list, which the sweep reads as not usable.
+    """
+
+    def __init__(self, raw_response, readings):
+        super().__init__(
+            f"the reply is a list of {len(readings)} receipts off one image",
+            raw_response=raw_response, note=MULTIPLE_RECEIPTS_NOTE)
+        self.readings = list(readings)
+
+
+def split_note(position: int, count: int) -> str:
+    """The note every record split off one image carries. Item 92, option R.
+
+    **It states the count, where `MULTIPLE_RECEIPTS_NOTE` does not.** That
+    note's reason, that nothing establishes one entry is one receipt, is
+    exactly the claim this item now makes, and Paul checks it against the
+    photograph: amendment 660's Bearwood tyre invoice and card slip are one
+    purchase that a splitting reader returns as two.
+    """
+    return (f"receipt {position} of {count} read off one image: check it "
+            f"against the photograph before it is posted")
 
 
 class BaseExtractor(ABC):

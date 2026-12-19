@@ -353,6 +353,7 @@ def process_extraction_result(
     pipeline_version: str = None,
     raised_note: str = None,
     republish_reason: str = None,
+    split_note: str = None,
 ) -> tuple:
     """
     Shared extraction processing pipeline: validate → duplicate-check → categorise → file.
@@ -377,6 +378,13 @@ def process_extraction_result(
     - Part 1 auto-retry
 
     Returns: (final_status, filed_path_if_ok_or_none)
+
+    **`split_note` is set only by `process_several_receipts()`**, item 92: the
+    receipt is one of several read off one image. The note is added to its
+    notes, and a receipt that would have been `ok` is `needs_review` instead,
+    Paul's option R of amendment 662, so it reaches the Review queue rather
+    than draining silently to the Receipts tab. Every other status keeps its
+    own word and gains the note.
 
     `source` is one of the four words of sub-step 10d.40 and is the receipt's own,
     passed in by whichever caller wrote the row. It used to be worked out here as
@@ -471,6 +479,16 @@ def process_extraction_result(
             # reached it would have dropped the reference-number note.
             validation = ValidationResult(status="possible_duplicate", notes=notes)
             duplicate_of = dup
+
+    # Item 92, option R of amendment 662. After the duplicate check, so a
+    # record off a photograph can still be called a duplicate of an earlier
+    # one, and before the extraction row is written, so the row and the
+    # published item carry the same status and the same note.
+    if split_note is not None:
+        validation = ValidationResult(
+            status="needs_review" if validation.status == "ok" else validation.status,
+            notes=list(validation.notes or []) + [split_note],
+        )
 
     # Save extraction (append-only)
     extraction_id = str(uuid.uuid4())
@@ -813,3 +831,99 @@ def process_extraction_result(
     )
 
     return (validation.status, filed_path or review_path)
+
+
+def process_several_receipts(several, *, receipt_id: str, engine_name: str,
+                             repo: Repository, **arguments) -> list:
+    """One record per receipt read off one image. Item 92, amendment 662.
+
+    Paul, 2026-12-19: "I want 4 records from a 4 receipt photograph, 3 records
+    from a 3 receipt photograph, 2 records from a 2 receipt photograph, 8
+    records from an 8 receipt photograph". `several` is the
+    `SeveralReceipts` the extractor raised; `arguments` are the ones the
+    route would have given `process_extraction_result()` for the one receipt,
+    less `receipt_id`, `extraction` and `repo`.
+
+    **Record 1 is the row the route already wrote before extracting.**
+    Records 2 to N are new `receipts` rows, each with its own id, copying
+    everything else off record 1: the same archive path, the same file hash,
+    the same message, client, firm and source. Decision 2 of amendment 662,
+    option (a): **one archive file, N rows.** No column links them, decision
+    4: the shared `file_path` and `file_hash` are the link, and the note
+    carries the count.
+
+    **Each record is read, post-processed and validated on its own**, through
+    `process_extraction_result()`, so one can pass while another fails. An
+    entry the extractor could not read is its own `failed` record, through
+    `raised_extraction()`, with the whole reply stored. **Every record carries
+    `split_note()`, and none is `ok`**, option R.
+
+    **Work belonging to the image is done once**, by record 1: the email's
+    `attachment_id` and `file_hash` are passed on record 1 only, so the
+    attachment is marked processed once and against record 1. The route
+    moves the email or the inbox pair once, after this returns, as it always
+    has.
+
+    **One record that raises does not take the others down.** It is handled
+    as the routes handle a raise: failed through `raised_extraction()` if it
+    had not yet written its extraction row, and left as written otherwise.
+
+    Returns the statuses, in order, for the route to rank.
+    """
+    from worker.extraction.base import split_note
+
+    first = repo.get_receipt(receipt_id)
+    count = len(several.readings)
+    logger.info(f"{receipt_id[:8]}... holds {count} receipts off one image; "
+                f"recording one receipt each, all for Review")
+    stats = arguments.get("stats")
+    statuses = []
+    for position, reading in enumerate(several.readings, start=1):
+        if position == 1:
+            record_id = receipt_id
+            per_record = dict(arguments)
+        else:
+            record_id = str(uuid.uuid4())
+            repo.save_receipt(
+                receipt_id=record_id,
+                message_id=first["message_id"],
+                email_subject=first["email_subject"],
+                email_from=first["email_from"],
+                email_received_at=first["email_received_at"],
+                filename=first["filename"],
+                file_path=first["file_path"],
+                file_hash=first["file_hash"],
+                firm_id=first["firm_id"],
+                client_id=first["client_id"],
+                source=first["source"],
+            )
+            if stats is not None:
+                stats["receipts_created"] = stats.get("receipts_created", 0) + 1
+            _log_receipt(record_id, first["message_id"], first["filename"], "created",
+                         firm_id=first["firm_id"], client_id=first["client_id"],
+                         run_id=arguments.get("run_id"))
+            # Once per image: record 1 marks the attachment processed.
+            per_record = dict(arguments, attachment_id=None, file_hash=None)
+        note = split_note(position, count)
+        try:
+            if isinstance(reading, Exception):
+                failed, raised = raised_extraction(reading, engine_name)
+                status, _filed = process_extraction_result(
+                    receipt_id=record_id, extraction=failed, repo=repo,
+                    raised_note=raised, split_note=note, **per_record)
+            else:
+                status, _filed = process_extraction_result(
+                    receipt_id=record_id, extraction=reading, repo=repo,
+                    split_note=note, **per_record)
+        except Exception as exc:
+            logger.error(f"receipt {position} of {count} off one image, "
+                         f"{record_id[:8]}..., raised: {exc}", exc_info=True)
+            if repo.get_extraction_for_receipt(record_id) is None:
+                failed, raised = raised_extraction(exc, engine_name)
+                status, _filed = process_extraction_result(
+                    receipt_id=record_id, extraction=failed, repo=repo,
+                    raised_note=raised, split_note=note, **per_record)
+            else:
+                status = repo.get_receipt(record_id)["status"]
+        statuses.append(status)
+    return statuses

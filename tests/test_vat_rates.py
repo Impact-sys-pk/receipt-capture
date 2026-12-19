@@ -338,7 +338,10 @@ class CallSiteTest(unittest.TestCase):
 
         from worker.extraction import openai_vision
 
-        source = inspect.getsource(openai_vision.OpenAIVisionExtractor.extract)
+        # ~~`OpenAIVisionExtractor.extract`~~ `_result_from`, 2026-12-19, item
+        # 92: post-processing moved there so each receipt of a list is read as a
+        # single receipt is. It runs on every extraction, once per receipt.
+        source = inspect.getsource(openai_vision.OpenAIVisionExtractor._result_from)
         self.assertIn("vat_rates.impliable_rates()", source)
         self.assertNotIn("VAT_RATES_IMPLIABLE", source)
 

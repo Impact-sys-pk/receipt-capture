@@ -111,7 +111,15 @@ class TheExtractorTest(unittest.TestCase):
                 self.assertNotEqual(self._raised(reply).note, MULTIPLE_RECEIPTS_NOTE)
 
     def test_the_note_states_no_count(self):
+        """Kept, 2026-12-19. `MULTIPLE_RECEIPTS_NOTE` is now the fallback for
+        a caller that does not split, and it still claims no count. **The
+        count is claimed by `split_note()` instead**, item 92, below."""
         self.assertFalse(any(ch.isdigit() for ch in MULTIPLE_RECEIPTS_NOTE))
+
+    def test_the_split_note_states_which_of_how_many(self):
+        from worker.extraction.base import split_note
+        self.assertTrue(split_note(2, 4).startswith("receipt 2 of 4 read off one image"))
+        self.assertTrue(split_note(7, 8).startswith("receipt 7 of 8 "))
 
 
 #: One receipt's full fields. Shell Co-op Harborne, 24 August, as amendment 589
@@ -209,13 +217,35 @@ class TheOperatorCanTellTheTwoApartTest(unittest.TestCase):
                                f"{receipt['receipt_id']}.json").read_text(encoding="utf-8"))
             return extractor.calls, receipt, extraction, item
 
-    def test_a_photo_of_four_is_one_call_failed_and_says_so(self):
-        calls, receipt, extraction, item = self._item_notes(FOUR)
-        self.assertEqual(calls, 1, "a list reply was sent again")
-        self.assertEqual(receipt["status"], "failed")
-        self.assertEqual(item["validation_status"], "failed")
-        self.assertEqual(item[NOTES_KEY], [MULTIPLE_RECEIPTS_NOTE])
-        self.assertEqual(extraction["raw_response"], FOUR)
+    def test_a_photo_of_four_is_one_call_and_four_records_for_review(self):
+        """~~`..._is_one_call_failed_and_says_so`: one receipt, `failed`,
+        `MULTIPLE_RECEIPTS_NOTE`.~~ **Item 92, amendment 662, 2026-12-19: four
+        records, each for Review with "receipt k of 4".** Read in full in
+        `tests/test_several_receipts_one_image.py`; this is the same photo of
+        four this file has always used, so the change shows here too."""
+        from chart_fixtures import TempChartBundle
+        from worker.extraction.base import split_note
+
+        with TempEnvironment(), TempChartBundle():
+            extractor = _FakeVision(FOUR)
+            with patch("worker.extraction.retry_helper.time.sleep", lambda s: None):
+                Routes(extractor).inbox_file("photo of four.jpg", "desktop")
+            repo = Repository()
+            try:
+                receipts = rows(repo, "SELECT * FROM receipts")
+                extractions = rows(repo, "SELECT * FROM extractions")
+            finally:
+                repo.close()
+            published = [json.loads(p.read_text(encoding="utf-8"))
+                         for p in config.INTELLIBOOKS_PUBLISH_DIR.glob("*.json")]
+        self.assertEqual(extractor.calls, 1, "a list reply was sent again")
+        self.assertEqual(len(receipts), 4)
+        self.assertEqual({r["status"] for r in receipts}, {"needs_review"})
+        self.assertEqual({e["raw_response"] for e in extractions}, {FOUR})
+        self.assertEqual(sorted(n for item in published for n in item[NOTES_KEY]
+                                if "off one image" in n),
+                         sorted(split_note(k, 4) for k in range(1, 5)))
+        self.assertFalse(any(MULTIPLE_RECEIPTS_NOTE in item[NOTES_KEY] for item in published))
 
     def test_a_list_of_one_goes_on_as_the_bare_object_does(self):
         """Amendment 662. The same status and the same notes as the object

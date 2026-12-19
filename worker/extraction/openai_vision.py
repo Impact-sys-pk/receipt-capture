@@ -11,7 +11,7 @@ import config
 from worker import vat_rates
 from worker.line_items import MAX_LINE_ITEMS, LineItem
 from .base import (BaseExtractor, ExtractionReplyError, ExtractionResult,
-                   MULTIPLE_RECEIPTS_NOTE)
+                   SeveralReceipts)
 from .postprocess import establish_gross_from_vat, resolve_invoice_date
 
 logger = logging.getLogger(__name__)
@@ -36,8 +36,10 @@ For line_items, give one object per item line: "description" is the line as prin
 #: Amendment 660's wording, measured there on Paul's 69 receipts and the photo
 #: of four, and added to the prompt by the brief of 2026-12-19 exactly as
 #: written. **Do not reword it**: a different sentence is an unmeasured one.
-#: Until item 92 is built, a reply that obeys it with two or more objects still
-#: fails below with `MULTIPLE_RECEIPTS_NOTE`.
+#: ~~Until item 92 is built, a reply that obeys it with two or more objects still
+#: fails below with `MULTIPLE_RECEIPTS_NOTE`.~~ Item 92 is built, 2026-12-19: a
+#: reply of two or more objects raises `SeveralReceipts` below, and the arrival
+#: routes record one receipt per object.
 MULTIPLE_RECEIPTS_INSTRUCTION = "An image may show more than one separate receipt. If it does, return a JSON array holding one object per receipt, in the format above, in the order the receipts appear, and include every receipt you can see. If the image shows one receipt, return one JSON object on its own, with no array around it."
 
 _SYSTEM_PROMPT = _SYSTEM_PROMPT + "\n" + MULTIPLE_RECEIPTS_INSTRUCTION
@@ -219,53 +221,74 @@ class OpenAIVisionExtractor(BaseExtractor):
             # list of one thing that is not an object, are left as they were.
             if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
                 parsed = parsed[0]
-            # A list of several entries is what a photo of more than one receipt
-            # produced on 2026-11-15, part 3 of the raised-extraction brief. It
-            # fails here with a note the operator can act on, rather than on the
-            # first .get() below with "'list' object has no attribute 'get'".
-            # **Not multi-receipt support**, and the count stays out of the note:
-            # nothing establishes that one entry is one receipt. An empty list or
-            # a list of one is not evidence of several, and falls through.
+            # A list of several entries is a photo of more than one receipt.
+            # ~~It fails here with a note the operator can act on~~ **Item 92,
+            # amendment 662, 2026-12-19: each entry is read on its own and the
+            # list is raised as `SeveralReceipts`, which the arrival routes
+            # turn into one record per entry.** It is still an
+            # `ExtractionReplyError` carrying `MULTIPLE_RECEIPTS_NOTE`, so the
+            # automatic sweep, which does not catch it, fails the one receipt
+            # exactly as it did before and never splits an existing receipt.
+            # An entry that cannot be read is kept as its exception, carrying
+            # the whole reply, so it becomes its own failed record without
+            # taking the others down.
             if isinstance(parsed, list) and len(parsed) > 1:
-                raise ExtractionReplyError(
-                    f"the reply is a list of {len(parsed)} entries, not one receipt's fields",
-                    raw_response=raw, note=MULTIPLE_RECEIPTS_NOTE)
-            # Post-process extraction for common patterns, e.g. VAT-inclusive totals
-            net = parsed.get("net_amount")
-            vat = parsed.get("vat_amount")
-            gross = parsed.get("gross_amount")
-            details = parsed.get("details")
-            invoice_date = parsed.get("invoice_date")
-            invoice_date_raw = parsed.get("invoice_date_raw")
-
-            # Post-processing is provider-independent and lives in postprocess.py, so
-            # a second provider inherits it rather than silently losing it.
-            # config.PREFER_DAYFIRST is read here, at call time, as it was before, and
-            # so are the rates: vat_rates.impliable_rates() reads the table
-            # IntelliCharts publishes into CHARTS_DIR, item 163.
-            net, vat, gross, details = establish_gross_from_vat(
-                net, vat, gross, details,
-                vat_rates.impliable_rates(), config.VAT_RATE_ROUNDING_ALLOWANCE,
-            )
-            invoice_date, details = resolve_invoice_date(
-                invoice_date, invoice_date_raw, details, config.PREFER_DAYFIRST
-            )
-
-            return ExtractionResult(
-                supplier_name=parsed.get("supplier_name"),
-                invoice_date=invoice_date or parsed.get("invoice_date"),
-                net_amount=net,
-                vat_amount=vat,
-                gross_amount=gross,
-                details=details,
-                currency=parsed.get("currency", config.DEFAULT_CURRENCY),
-                raw_response=raw,
-                engine="openai_vision",
-                receipt_ref_number=parsed.get("receipt_ref_number"),
-                receipt_time=parsed.get("receipt_time"),
-                line_items=_normalise_line_items(parsed.get("line_items")),
-            )
+                readings = []
+                for entry in parsed:
+                    try:
+                        if not isinstance(entry, dict):
+                            raise ValueError(
+                                f"an entry in the list is {type(entry).__name__}, "
+                                f"not a receipt's fields")
+                        readings.append(self._result_from(entry, raw))
+                    except Exception as exc:
+                        readings.append(ExtractionReplyError(str(exc), raw_response=raw))
+                raise SeveralReceipts(raw, readings)
+            return self._result_from(parsed, raw)
         except ExtractionReplyError:
             raise
         except Exception as exc:
             raise ExtractionReplyError(str(exc), raw_response=raw) from exc
+
+    def _result_from(self, parsed: dict, raw: str) -> ExtractionResult:
+        """One receipt's fields, post-processed, as an `ExtractionResult`.
+
+        Moved out of `extract()` unchanged on 2026-12-19 so that each entry of a
+        list reply is read exactly as a single receipt is, item 92. `raw` is the
+        whole reply in both cases.
+        """
+        # Post-process extraction for common patterns, e.g. VAT-inclusive totals
+        net = parsed.get("net_amount")
+        vat = parsed.get("vat_amount")
+        gross = parsed.get("gross_amount")
+        details = parsed.get("details")
+        invoice_date = parsed.get("invoice_date")
+        invoice_date_raw = parsed.get("invoice_date_raw")
+
+        # Post-processing is provider-independent and lives in postprocess.py, so
+        # a second provider inherits it rather than silently losing it.
+        # config.PREFER_DAYFIRST is read here, at call time, as it was before, and
+        # so are the rates: vat_rates.impliable_rates() reads the table
+        # IntelliCharts publishes into CHARTS_DIR, item 163.
+        net, vat, gross, details = establish_gross_from_vat(
+            net, vat, gross, details,
+            vat_rates.impliable_rates(), config.VAT_RATE_ROUNDING_ALLOWANCE,
+        )
+        invoice_date, details = resolve_invoice_date(
+            invoice_date, invoice_date_raw, details, config.PREFER_DAYFIRST
+        )
+
+        return ExtractionResult(
+            supplier_name=parsed.get("supplier_name"),
+            invoice_date=invoice_date or parsed.get("invoice_date"),
+            net_amount=net,
+            vat_amount=vat,
+            gross_amount=gross,
+            details=details,
+            currency=parsed.get("currency", config.DEFAULT_CURRENCY),
+            raw_response=raw,
+            engine="openai_vision",
+            receipt_ref_number=parsed.get("receipt_ref_number"),
+            receipt_time=parsed.get("receipt_time"),
+            line_items=_normalise_line_items(parsed.get("line_items")),
+        )

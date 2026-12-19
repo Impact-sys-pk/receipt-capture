@@ -97,10 +97,29 @@ class TheExtractorTest(unittest.TestCase):
         """~~An empty list or a list of one~~ **The empty list only, from
         2026-12-19.** A list of one is now read as its object, amendment 662,
         and is held by `AListOfOneIsItsObjectTest` below. An empty list still
-        raises, with the generic note and not the several-receipts one; brief
-        `PROMPT_claude_code_2026-12-19_single_object_list.md` leaves it
-        undecided and it is unchanged."""
+        raises, ~~with the generic note~~ and not with the several-receipts
+        note. **From 2026-12-19 its note is `EMPTY_REPLY_NOTE`**, held by the
+        next test; this assertion is unchanged and still passes."""
         self.assertNotEqual(self._raised("[]").note, MULTIPLE_RECEIPTS_NOTE)
+
+    def test_an_empty_list_says_the_reader_returned_no_receipt(self):
+        """Paul's "Yes, do that", 2026-12-19, brief
+        `PROMPT_claude_code_2026-12-19_empty_reply_note.md` part 1. Before it,
+        the note was the exception's text, `'list' object has no attribute
+        'get'`. The stored reply is still exactly what the model sent."""
+        for reply in ("[]", "```json\n[]\n```", "[ ]"):
+            with self.subTest(reply=reply):
+                raised = self._raised(reply)
+                self.assertEqual(raised.note, "the reader returned no receipt for this image")
+                self.assertEqual(raised.raw_response, reply)
+
+    def test_any_other_unusable_list_keeps_the_exception_s_own_text(self):
+        """Only the empty list is reworded. A friendly sentence over an unknown
+        cause hides the cause, so these carry no note and the caller writes
+        `extraction error: <message>`."""
+        for reply in ('["Shell"]', "[42]", "[[]]", "[null]"):
+            with self.subTest(reply=reply):
+                self.assertIsNone(self._raised(reply).note)
 
     def test_a_list_of_one_thing_that_is_not_an_object_is_not_unwrapped(self):
         """Only an OBJECT in a list of one is a receipt's fields."""
@@ -259,6 +278,17 @@ class TheOperatorCanTellTheTwoApartTest(unittest.TestCase):
         self.assertEqual(listed_item[NOTES_KEY], bare_item[NOTES_KEY])
         self.assertNotIn("missing supplier_name", listed_item[NOTES_KEY])
         self.assertNotEqual(listed["status"], "failed")
+
+    def test_an_empty_list_fails_with_a_note_paul_can_act_on(self):
+        """Through the inbox route: `failed`, sent once, the reply stored as
+        sent, and the note in plain words rather than the exception's."""
+        calls, receipt, extraction, item = self._item_notes("[]")
+        self.assertEqual(calls, 1, "an empty list was sent again")
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(extraction["raw_response"], "[]")
+        self.assertIn("the reader returned no receipt for this image", item[NOTES_KEY])
+        self.assertFalse(any("has no attribute" in n for n in item[NOTES_KEY]))
+        self.assertNotIn(MULTIPLE_RECEIPTS_NOTE, item[NOTES_KEY])
 
     def test_an_unreadable_image_gets_a_different_note(self):
         _, receipt, _, item = self._item_notes("I can't read this image.")

@@ -10,8 +10,8 @@ from openai import OpenAI
 import config
 from worker import vat_rates
 from worker.line_items import MAX_LINE_ITEMS, LineItem
-from .base import (BaseExtractor, ExtractionReplyError, ExtractionResult,
-                   SeveralReceipts)
+from .base import (EMPTY_REPLY_NOTE, BaseExtractor, ExtractionReplyError,
+                   ExtractionResult, SeveralReceipts)
 from .postprocess import establish_gross_from_vat, resolve_invoice_date
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,14 @@ class OpenAIVisionExtractor(BaseExtractor):
             # list of one thing that is not an object, are left as they were.
             if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
                 parsed = parsed[0]
+            # An empty list is the reader saying it found no receipt. Paul's
+            # "Yes, do that", 2026-12-19: the note says so in plain words
+            # rather than the `'list' object has no attribute 'get'` the field
+            # reads below would raise. `raw` is untouched, and the status is
+            # still `failed`.
+            if parsed == []:
+                raise ExtractionReplyError("the reply is an empty list",
+                                           raw_response=raw, note=EMPTY_REPLY_NOTE)
             # A list of several entries is a photo of more than one receipt.
             # ~~It fails here with a note the operator can act on~~ **Item 92,
             # amendment 662, 2026-12-19: each entry is read on its own and the

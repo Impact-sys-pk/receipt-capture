@@ -354,6 +354,7 @@ def process_extraction_result(
     raised_note: str = None,
     republish_reason: str = None,
     split_note: str = None,
+    stated_note: str = None,
 ) -> tuple:
     """
     Shared extraction processing pipeline: validate → duplicate-check → categorise → file.
@@ -385,6 +386,10 @@ def process_extraction_result(
     Paul's option R of amendment 662, so it reaches the Review queue rather
     than draining silently to the Receipts tab. Every other status keeps its
     own word and gains the note.
+
+    **`stated_note` goes with `split_note` and only with it**: what the sender
+    stated about the whole image, from `stated_for_whole_image()`, added after
+    the split note and not in its place. Paul, 2026-12-19: "Keep as a note."
 
     `source` is one of the four words of sub-step 10d.40 and is the receipt's own,
     passed in by whichever caller wrote the row. It used to be worked out here as
@@ -487,7 +492,8 @@ def process_extraction_result(
     if split_note is not None:
         validation = ValidationResult(
             status="needs_review" if validation.status == "ok" else validation.status,
-            notes=list(validation.notes or []) + [split_note],
+            notes=list(validation.notes or []) + [split_note]
+            + ([stated_note] if stated_note else []),
         )
 
     # Save extraction (append-only)
@@ -833,6 +839,51 @@ def process_extraction_result(
     return (validation.status, filed_path or review_path)
 
 
+#: The figures a sidecar may state, and the word each is named by in the note.
+#: `client_id` is deliberately absent: see `stated_for_whole_image()`.
+_STATED_FIGURES = (
+    ("supplier_name", "supplier"),
+    ("invoice_date", "date"),
+    ("net_amount", "net"),
+    ("vat_amount", "VAT"),
+    ("gross_amount", "gross"),
+)
+
+
+def stated_for_whole_image(asserted_values) -> str | None:
+    """What the sender stated about a photograph that split, as a note. Or None.
+
+    Paul, 2026-12-19, of one set of figures carried onto four records as data:
+    "What the hell would I want with 4 different receipts having the same
+    data?", then "Keep as a note." Brief
+    `PROMPT_claude_code_2026-12-19_empty_reply_note.md` part 2.
+
+    **`client_id` is not recited.** It is about the image rather than any one
+    receipt, which is exactly why it is right on every record: each split
+    record already carries the photograph's client, copied off record 1 by
+    `process_several_receipts()`. Reciting it would state a fact the record
+    already holds as data, and correctly.
+
+    None when no figure was sent, which is usual: the Receipt Inbox route puts
+    `client_id` into `asserted_values` whenever the sidecar has one, so the dict
+    is rarely empty even when nothing was stated.
+    """
+    if not asserted_values:
+        return None
+    stated = []
+    for key, word in _STATED_FIGURES:
+        value = asserted_values.get(key)
+        if value is None or value == "":
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = f"{value:.2f}"
+        stated.append(f"{word} {value}")
+    if not stated:
+        return None
+    return (f"the sender stated {', '.join(stated)} for the whole image, "
+            f"not for this receipt")
+
+
 def process_several_receipts(several, *, receipt_id: str, engine_name: str,
                              repo: Repository, **arguments) -> list:
     """One record per receipt read off one image. Item 92, amendment 662.
@@ -868,9 +919,17 @@ def process_several_receipts(several, *, receipt_id: str, engine_name: str,
     as the routes handle a raise: failed through `raised_extraction()` if it
     had not yet written its extraction row, and left as written otherwise.
 
+    **Figures sent with the photograph are a note, not data, on every record,
+    record 1 included.** Paul, 2026-12-19: "Keep as a note." They describe the
+    image, not any one receipt on it, so `asserted_values` is passed to no
+    record and `stated_for_whole_image()` puts them beside the split note.
+
     Returns the statuses, in order, for the route to rank.
     """
     from worker.extraction.base import split_note
+
+    stated = stated_for_whole_image(arguments.get("asserted_values"))
+    arguments = dict(arguments, asserted_values=None)
 
     first = repo.get_receipt(receipt_id)
     count = len(several.readings)
@@ -910,11 +969,13 @@ def process_several_receipts(several, *, receipt_id: str, engine_name: str,
                 failed, raised = raised_extraction(reading, engine_name)
                 status, _filed = process_extraction_result(
                     receipt_id=record_id, extraction=failed, repo=repo,
-                    raised_note=raised, split_note=note, **per_record)
+                    raised_note=raised, split_note=note, stated_note=stated,
+                    **per_record)
             else:
                 status, _filed = process_extraction_result(
                     receipt_id=record_id, extraction=reading, repo=repo,
-                    split_note=note, **per_record)
+                    split_note=note, stated_note=stated,
+                    **per_record)
         except Exception as exc:
             logger.error(f"receipt {position} of {count} off one image, "
                          f"{record_id[:8]}..., raised: {exc}", exc_info=True)
@@ -922,7 +983,8 @@ def process_several_receipts(several, *, receipt_id: str, engine_name: str,
                 failed, raised = raised_extraction(exc, engine_name)
                 status, _filed = process_extraction_result(
                     receipt_id=record_id, extraction=failed, repo=repo,
-                    raised_note=raised, split_note=note, **per_record)
+                    raised_note=raised, split_note=note, stated_note=stated,
+                    **per_record)
             else:
                 status = repo.get_receipt(record_id)["status"]
         statuses.append(status)

@@ -62,6 +62,15 @@ MULTIPLE_RECEIPTS_NOTE = (
 )
 
 
+#: The note on a receipt whose reply was an empty JSON array. Paul's "Yes, do
+#: that", 2026-12-19, brief `PROMPT_claude_code_2026-12-19_empty_reply_note.md`
+#: part 1. Before it the note was the exception's own text, `extraction error:
+#: 'list' object has no attribute 'get'`, which was true and unreadable.
+#: **The empty array only.** Any other unusable reply keeps the exception's
+#: text, because a plain sentence over an unknown cause hides the cause.
+EMPTY_REPLY_NOTE = "the reader returned no receipt for this image"
+
+
 class ExtractionReplyError(Exception):
     """A reply came back from the provider and could not be used. 2026-11-15.
 

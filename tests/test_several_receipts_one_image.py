@@ -370,6 +370,71 @@ class DuplicatesTest(SplitTestCase):
         self.assertEqual(self.vision.calls, 0)
 
 
+class FiguresSentWithThePhotoTest(SplitTestCase):
+    """Figures sent with a split photograph are a note, never data. Paul,
+    2026-12-19: "Keep as a note." Brief
+    `PROMPT_claude_code_2026-12-19_empty_reply_note.md` part 2.
+
+    Only the Receipt Inbox route reads them, from the sidecar beside the image.
+    """
+
+    SENT = {"supplier_name": "Tesco", "invoice_date": "2026-08-01", "gross_amount": 42.5}
+    STATED = ("the sender stated supplier Tesco, date 2026-08-01, gross 42.50 "
+              "for the whole image, not for this receipt")
+
+    def drop(self, reply, sent):
+        self.vision = Vision(reply)
+        self.routes = Routes(self.vision)
+        inbox = config.RECEIPT_INBOX_ROOT / CLIENT
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "photo.jpg").write_bytes(b"one photograph")
+        (inbox / "photo.json").write_text(
+            json.dumps(dict({"client_id": CLIENT, "source": "phone"}, **sent)),
+            encoding="utf-8")
+        self.routes._run()
+        return all_receipts(self.repo), items()
+
+    def test_a_split_photo_carries_them_as_a_note_on_every_record_and_as_data_on_none(self):
+        records, published = self.drop(reply_of([receipt(k) for k in range(1, 5)]), self.SENT)
+        self.assertEqual(len(records), 4)
+        for k, record in enumerate(records, start=1):
+            item = published[record["receipt_id"]]
+            self.assertIsNone(item["asserted"], f"record {k} carries the figures as its own")
+            self.assertEqual([n for n in item[NOTES_KEY] if "sender stated" in n], [self.STATED])
+            self.assertEqual(len([n for n in item[NOTES_KEY] if "read off one image" in n]), 1,
+                             "the split note was replaced rather than joined")
+            extraction, = rows(self.repo, "SELECT * FROM extractions WHERE receipt_id = ?",
+                               (record["receipt_id"],))
+            self.assertIn(self.STATED, extraction["validation_notes"])
+
+    def test_an_unreadable_record_off_the_photo_gets_it_too(self):
+        records, published = self.drop(reply_of([receipt(1), "not a receipt"]), self.SENT)
+        failed = [r for r in records if r["status"] == "failed"]
+        self.assertEqual(len(failed), 1)
+        self.assertIn(self.STATED, published[failed[0]["receipt_id"]][NOTES_KEY])
+
+    def test_the_client_is_kept_on_the_record_and_not_recited(self):
+        records, published = self.drop(reply_of([receipt(1), receipt(2)]), self.SENT)
+        self.assertEqual({r["client_id"] for r in records}, {CLIENT})
+        for item in published.values():
+            self.assertFalse(any(CLIENT in n for n in item[NOTES_KEY]))
+
+    def test_with_no_figures_sent_there_is_no_note(self):
+        """The sidecar always holds `client_id`, so the route always has
+        something in `asserted_values`. With no figure in it, nothing to state."""
+        _, published = self.drop(reply_of([receipt(1), receipt(2)]), {})
+        for item in published.values():
+            self.assertIsNone(item["asserted"])
+            self.assertFalse(any("sender stated" in n for n in item[NOTES_KEY]))
+
+    def test_a_photo_that_is_not_split_is_unchanged(self):
+        records, published = self.drop(reply_of(receipt(1)), self.SENT)
+        record, = records
+        item = published[record["receipt_id"]]
+        self.assertEqual(item["asserted"], dict(self.SENT, client_id=CLIENT))
+        self.assertFalse(any("sender stated" in n for n in item[NOTES_KEY]))
+
+
 class TheChangeOfKindRouteSplitsTest(SplitTestCase):
     """The fourth route: a document Paul makes a receipt, `_change_to_receipt()`."""
 

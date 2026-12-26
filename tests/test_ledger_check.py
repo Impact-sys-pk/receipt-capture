@@ -338,6 +338,11 @@ class WhatItWritesTest(TempFolders):
             "ledger_generated_at": "2026-11-20T22:00:00+00:00",
             "books_saved_at": "2026-11-20T14:00:00.000Z",
             "ledger_file": str(self.f.ledger_dir / "Client_001.beancount"),
+            # 2026-12-26, the check compares the screen. These books carry no
+            # displayedTotals, so nothing is compared and the field says so.
+            "displayed_totals": "absent",
+            "displayed_saved_at": None,
+            "differences": [],
         }}})
 
     def test_a_generator_refusal_writes_no_ledger_and_gives_the_reason(self):

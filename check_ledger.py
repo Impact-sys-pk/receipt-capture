@@ -34,6 +34,9 @@ whether that is GMT or BST.
     4  no books file for that client id
     5  F21 Ledger check is Off, nothing was read
     6  could not start: wrong arguments, or the pipeline's settings refused
+    7  differs: Beancount passed the ledger and IntelliBooks' own Trial Balance
+       figures, written into the books when it saved, disagree with it.
+       2026-12-26, `PROMPT_claude_code_2026-12-26_the_check_compares_the_screen.md`
 
 1 is deliberately unused. It is what Python exits with on an uncaught
 exception, so a batch file seeing it knows something went wrong that none of
@@ -59,11 +62,23 @@ EXIT_SKIPPED = 3
 EXIT_NO_SUCH_CLIENT = 4
 EXIT_LEDGER_CHECK_OFF = 5
 EXIT_CANNOT_START = 6
+EXIT_DIFFERS = 7
 
 _BY_OUTCOME = {
     ledger_check.PASSED: EXIT_PASSED,
     ledger_check.REFUSED: EXIT_REFUSED,
     ledger_check.SKIPPED: EXIT_SKIPPED,
+    ledger_check.DIFFERS: EXIT_DIFFERS,
+}
+
+#: The `IntelliBooks figures` line, by the result's `displayed_totals`.
+_FIGURES = {
+    ledger_check.AGREED: "agreed with the ledger",
+    ledger_check.DIFFERS: "differ from the ledger",
+    ledger_check.ABSENT: (f"not compared, because the books file carries no "
+                          f"{ledger_check.TOTALS_KEY}. IntelliBooks writes them when the client "
+                          "is next opened and saved in IntelliBooks Desktop"),
+    None: "not compared, because the ledger was not checked",
 }
 
 #: Seconds, because a person comparing this against the time they pressed Save
@@ -114,6 +129,10 @@ def check(client_id: str, *, books_dir: Path, charts_dir: Path, ledger_dir: Path
         print("Ledger written: no, so any ledger file already there is from an "
               "earlier check", file=out)
     print(f"Books last saved: {_uk(saved) if saved else 'not recorded in the books'}", file=out)
+    print(f"IntelliBooks figures: {_FIGURES[result['displayed_totals']]}", file=out)
+    for d in result["differences"]:
+        print(f"Difference: {d['account']}, IntelliBooks {d['intellibooks']}, "
+              f"ledger {d['ledger']}", file=out)
     print(f"Checked at: {_uk(result['checked_at'])}", file=out)
     return _BY_OUTCOME[outcome]
 

@@ -58,9 +58,13 @@ and any other is `!`.
 ## Refused, the whole file
 
 A transaction not in the lines shape; lines that do not sum to nil; a transfer
-leg carrying a coded category line, or other than one uncategorised line,
-because IntelliBooks leaves transfers out of its category totals (a leg with
-one uncategorised line is generated, and the two legs' 9995 postings cancel); a
+leg carrying other than one category line, or carrying a code other than
+`1260` ~~a coded category line, or other than one uncategorised line, because
+IntelliBooks leaves transfers out of its category totals~~ (corrected
+2026-12-26, amendments 667 and 669: a leg's line is blank, which posts to
+`9995`, or coded `1260` Bank transfers in progress; either way the two legs'
+postings cancel, and `rsCatTotals()` counts a transfer rather than skipping it,
+so the two trial balances agree); a
 code in neither the books nor the chart; an account the books do not hold; two
 accounts that would share one Beancount name; a Personal (notional) account
 posted to where the client's categories hold no capital introduced account, or
@@ -91,6 +95,11 @@ from pathlib import Path
 ROOTS = {"assets": "Assets", "liabilities": "Liabilities", "equity": "Equity",
          "income": "Income", "expenses": "Expenses"}
 UNCATEGORISED_CODE = "9995"
+# 1260 Bank transfers in progress, the contra both legs of a transfer carry from
+# 2026-12-25, Paul's decision, amendment 667. Before that a leg carried a line
+# with no category, which posts to 9995; the four clients not yet migrated still
+# do, and both shapes are read here.
+TRANSFER_CODE = "1260"
 # The capital introduced block, 3200 to 3209: one account for a sole trader and
 # one per partner for a partnership, from applyPartnerBlocks() in
 # IntelliBooks-Desktop-v3.html.
@@ -226,19 +235,26 @@ def generate(books, chart=None):
                 l and l.get("accountId") and not l.get("category") for l in lines):
             raise Refused(f"transaction {tid} on {t.get('date')} is not in the lines shape")
         if t.get("transferId"):
-            # A leg is one empty-category line and a money line. The two legs'
-            # 9995 postings cancel, matching rsCatTotals(), which skips them.
-            # A coded line on a leg is a split made a transfer: IntelliBooks
-            # leaves it out and this would post it, and bean-check passes it.
+            # A leg is one category line and a money line. The line is either
+            # blank, which posts to 9995, or coded 1260. ~~A coded line on a leg
+            # is a split made a transfer: IntelliBooks leaves it out and this
+            # would post it.~~ CORRECTED 2026-12-26, amendments 667 and 669:
+            # rsCatTotals() stopped skipping transfers the same day, so a leg's
+            # 1260 line is counted there exactly as it is posted here and the two
+            # trial balances agree. Either way the two legs' postings cancel on
+            # whichever account they use. Any OTHER code is still refused: it is
+            # a split made a transfer, which no writer produces, and `9995` is
+            # written as a blank line rather than as that code.
             side = [l for l in lines if not l.get("accountId")]
             coded = sorted({str(l.get("category")) for l in side if l.get("category")})
-            if coded:
+            wrong = [c for c in coded if c != TRANSFER_CODE]
+            if wrong:
                 raise Refused(f"transaction {tid} on {t.get('date')} is a transfer leg carrying "
-                              f"category line(s) coded {', '.join(coded)}. IntelliBooks leaves "
-                              "a transfer out of its category totals, so these would disagree")
+                              f"category line(s) coded {', '.join(wrong)}. A leg carries one line, "
+                              f"blank or coded {TRANSFER_CODE}, and nothing else")
             if len(side) != 1:
                 raise Refused(f"transaction {tid} on {t.get('date')} is a transfer leg with "
-                              f"{len(side)} uncategorised lines, not one")
+                              f"{len(side)} category lines, not one")
         if (t.get("currency") or currency) != currency:
             raise Refused(f"transaction {tid} is in {t.get('currency')}, the books in {currency}")
         postings = []

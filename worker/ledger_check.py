@@ -34,9 +34,11 @@ time it was looked at; a client whose books file has gone drops out.
         "displayed_totals": null | "agreed" | "differs" | "absent",
         "displayed_saved_at": null | "2026-11-20T14:18:35.865Z",
         "differences": [{"account": "Income:4000-Sales",
-                         "intellibooks": "-400.00", "ledger": "-420.00"}]}}}
+                         "intellibooks": "-400.00", "ledger": "-420.00"}],
+        "displayed_fingerprint": null | "matches" | "differs" | "absent"}}}
 
-`differs` and the last three fields are from 2026-12-26; see the last section.
+`differs` and the three fields before the last are from 2026-12-26, and
+`displayed_fingerprint` from 2026-12-27; see the last two sections.
 
 `refused` is the generator refusing the books, Beancount rejecting the file, or
 the books file not reading at all. `skipped` is Beancount not being installed:
@@ -97,10 +99,38 @@ IntelliBooks after the figures were written, when nothing is wrong with the
 books, and the reason says so first and says a save in IntelliBooks clears it.
 A refusal says the books or the ledger are not fit to read, which is a
 different statement. It is logged as a refusal is.
+
+## The fingerprint says which cause it is. 2026-12-27
+
+`PROMPT_claude_code_2026-12-27_the_fingerprint.md`, amendment 671. A hand edit
+and a fault both leave `savedAt` alone, so the wording above had to name both.
+IntelliBooks now writes `displayedTotals.fingerprint`, SHA-256 over the lines
+the figures were totalled from, and `fingerprint()` here recomputes it from the
+lines in the file now. `fingerprint_source()` says what the rows are.
+
+    figures  fingerprint  the reason
+    agree    any          none
+    differ   matches      IntelliBooks reads a line differently. Certain.
+    differ   differs      the books were edited since. Certain; the ledger is
+                          right; Save books now on the Dashboard clears it
+    differ   absent       the wording of 2026-12-26, an older save
+
+The answer rides on the result as `displayed_fingerprint`, so the Dashboard can
+tell the cases apart without reading words. **Figures that agree with a
+fingerprint that differs say nothing**: the block is stale and still right,
+which is what a migration that changes no total looks like.
+
+**The certain fault stays `differs` and does not become `refused`.** The ledger
+was written and Beancount passed it, and in this case it is the correct view:
+`Ledger.bat` opens Fava on exit 7 and refuses to on exit 2, which is the wrong
+way round for a fault in IntelliBooks' reading. A fingerprint that is not a
+string, or is empty, will not read and is refused, as a figure that will not
+read is. No key, or null, is an older save.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -130,6 +160,12 @@ ABSENT = "absent"
 
 #: The key IntelliBooks writes its Trial Balance figures under.
 TOTALS_KEY = "displayedTotals"
+
+#: The key inside TOTALS_KEY that IntelliBooks writes the fingerprint under,
+#: from 2026-12-27.
+FINGERPRINT_KEY = "fingerprint"
+#: A value of `displayed_fingerprint` beside DIFFERS and ABSENT.
+MATCHES = "matches"
 
 #: How many of Beancount's errors to name in a reason before counting the rest.
 _REASON_ERRORS = 3
@@ -190,6 +226,95 @@ def _show(amount: Decimal) -> str:
     return "0.00" if amount == 0 else str(amount.quantize(_CENT))
 
 
+def _js_number(x: float) -> str:
+    """A number as JavaScript's JSON.stringify prints it.
+
+    JSON.parse gives JavaScript one number type, so `100.0` in a file is `100`
+    to it, while json.load gives Python a float that prints `100.0`. Python's
+    repr and JavaScript both print the shortest digits that read back exactly,
+    so only the layout differs: where the point goes, when an exponent is used,
+    and how it is written. This lays the digits out by ECMAScript's
+    Number::toString. NaN and the infinities print `null`, as JSON.stringify
+    prints them; JSON.parse never produces them, but json.load does.
+    """
+    if x != x or x in (float("inf"), float("-inf")):
+        return "null"
+    if x == 0:
+        return "0"  # and -0, which JavaScript prints as 0
+    sign = "-" if x < 0 else ""
+    _, digit_tuple, exponent = Decimal(repr(abs(x))).normalize().as_tuple()
+    digits = "".join(map(str, digit_tuple))
+    k = len(digits)
+    n = exponent + k  # where the point sits, counted from the first digit
+    if k <= n <= 21:
+        return sign + digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + "0" * -n + digits
+    e = n - 1
+    return (sign + digits[0] + ("." + digits[1:] if k > 1 else "")
+            + "e" + ("+" if e > 0 else "-") + str(abs(e)))
+
+
+def _js_json(value) -> str:
+    """Compact JSON as JavaScript's JSON.stringify writes it.
+
+    Text is `json.dumps(..., ensure_ascii=False)`, which escapes the same
+    characters JSON.stringify does. Numbers go through `_js_number`, and an int
+    is laid out as the double JavaScript would have read it as.
+    """
+    if value is None or isinstance(value, (bool, str)):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (int, float)):
+        return _js_number(float(value))
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_js_json(v) for v in value) + "]"
+    if isinstance(value, dict):
+        # Insertion order. JavaScript puts integer-like keys first; no field
+        # this serialises is an object in a books file IntelliBooks wrote.
+        return "{" + ",".join(json.dumps(str(k), ensure_ascii=False) + ":" + _js_json(v)
+                              for k, v in value.items()) + "}"
+    raise TypeError(f"{type(value).__name__} is not JSON")
+
+
+def fingerprint_source(books: dict) -> str:
+    """What the fingerprint is taken over: the contract with IntelliBooks.
+
+    One row per line of every transaction, in the file's own order,
+    transactions outer and lines inner: `[transaction id, line accountId or
+    null, line category or null, line amount]`, serialised as JSON.stringify
+    serialises it. `dtFingerprintSource()` in IntelliBooks-Desktop-v3.html is
+    the other half. A missing value is null, as JSON.stringify writes an
+    undefined array element.
+    """
+    rows = []
+    for t in books.get("transactions") or []:
+        for line in (t or {}).get("lines") or []:
+            rows.append([t.get("id"), line.get("accountId"), line.get("category"),
+                         line.get("amount")])
+    return _js_json(rows)
+
+
+def fingerprint(books: dict) -> str:
+    """SHA-256 over the UTF-8 bytes of `fingerprint_source()`, lower case hex."""
+    return hashlib.sha256(fingerprint_source(books).encode("utf-8")).hexdigest()
+
+
+def _fingerprint_answer(books: dict, block: dict) -> str:
+    """MATCHES, DIFFERS or ABSENT. Raises where the fingerprint will not read.
+
+    No key, or null, is ABSENT: an older save, as a null block is no block.
+    """
+    theirs = block.get(FINGERPRINT_KEY)
+    if theirs is None:
+        return ABSENT
+    if not isinstance(theirs, str) or not theirs.strip():
+        raise DisplayedTotalsUnreadable(
+            f"{TOTALS_KEY}.{FINGERPRINT_KEY} is {theirs!r}, which is not a fingerprint")
+    return MATCHES if theirs == fingerprint(books) else DIFFERS
+
+
 def compare_displayed(books: dict, entries) -> dict:
     """IntelliBooks' Trial Balance figures against the ledger's own sums.
 
@@ -200,9 +325,11 @@ def compare_displayed(books: dict, entries) -> dict:
     """
     block = books.get(TOTALS_KEY)
     if block is None:
-        return {"displayed_totals": ABSENT, "displayed_saved_at": None, "differences": []}
+        return {"displayed_totals": ABSENT, "displayed_saved_at": None, "differences": [],
+                "displayed_fingerprint": ABSENT}
     if not isinstance(block, dict):
         raise DisplayedTotalsUnreadable(f"{TOTALS_KEY} is not an object")
+    fingerprinted = _fingerprint_answer(books, block)
     shown_accounts = block.get("accounts") or {}
     shown_categories = block.get("categories") or {}
     for part, value in (("accounts", shown_accounts), ("categories", shown_categories)):
@@ -273,11 +400,16 @@ def compare_displayed(books: dict, entries) -> dict:
                                 "ledger": _show(ours)})
     differences.sort(key=lambda d: d["account"])
     return {"displayed_totals": DIFFERS if differences else AGREED,
-            "displayed_saved_at": block.get("savedAt"), "differences": differences}
+            "displayed_saved_at": block.get("savedAt"), "differences": differences,
+            "displayed_fingerprint": fingerprinted}
 
 
 def _differs_reason(client_id, books_saved_at, compared) -> str:
-    """Paul's decision of 2026-12-26: the usual cause first, and how to clear it."""
+    """Paul's decision of 2026-12-26: the usual cause first, and how to clear it.
+
+    From 2026-12-27 the fingerprint says which cause it is where IntelliBooks
+    wrote one, and only a block with none keeps the wording of 2026-12-26.
+    """
     diffs = compared["differences"]
     n = len(diffs)
     named = "; ".join(f"{d['account']}: IntelliBooks {d['intellibooks']}, ledger {d['ledger']}"
@@ -289,13 +421,27 @@ def _differs_reason(client_id, books_saved_at, compared) -> str:
     if shown_at != books_saved_at:
         text += (f"IntelliBooks wrote these figures at {shown_at} and the books record a save "
                  f"at {books_saved_at}, so they were not written together. ")
+    fingerprinted = compared.get("displayed_fingerprint")
+    if fingerprinted == MATCHES:
+        return text + (
+            "The lines IntelliBooks totalled are the lines in the books file now, so nothing has "
+            "changed them since it wrote these figures. IntelliBooks is reading these lines "
+            f"differently from the ledger, and its Trial Balance and SA103F export are wrong "
+            f"for {client_id}.")
+    if fingerprinted == DIFFERS:
+        return text + (
+            "The books file has been edited since IntelliBooks wrote these figures: the lines "
+            "they were totalled from are not the lines in the file now. The ledger is right and "
+            f"nothing is wrong with the books. Open {client_id} in IntelliBooks Desktop and "
+            "press Save books now on the Dashboard, which writes fresh figures, and this clears "
+            "at the next check.")
     return text + (
         "The usual cause is that the books file was edited outside IntelliBooks after the "
         "figures were written, for example by a migration. Then the ledger is right and nothing "
-        f"is wrong with the books: open {client_id} in IntelliBooks Desktop and save, which "
-        "writes fresh figures, and this clears at the next check. If it is still here after a "
-        "save, IntelliBooks is reading these lines differently from the ledger, and its Trial "
-        "Balance and SA103F export are wrong.")
+        f"is wrong with the books: open {client_id} in IntelliBooks Desktop and press Save books "
+        "now on the Dashboard, which writes fresh figures, and this clears at the next check. "
+        "If it is still here after a save, IntelliBooks is reading these lines differently from "
+        "the ledger, and its Trial Balance and SA103F export are wrong.")
 
 
 def books_files(books_dir: Path) -> dict[str, Path]:
@@ -319,7 +465,8 @@ def check_one(books_file: Path, charts_dir: Path, ledger_dir: Path, now=_utc_now
     result = {"client_id": client_id, "outcome": REFUSED, "reason": None,
               "checked_at": None, "ledger_generated_at": None,
               "books_saved_at": None, "ledger_file": None,
-              "displayed_totals": None, "displayed_saved_at": None, "differences": []}
+              "displayed_totals": None, "displayed_saved_at": None, "differences": [],
+              "displayed_fingerprint": None}
     try:
         books = json.loads(books_file.read_text(encoding="utf-8"))
         result["books_saved_at"] = books.get("savedAt")

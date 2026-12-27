@@ -343,6 +343,8 @@ class WhatItWritesTest(TempFolders):
             "displayed_totals": "absent",
             "displayed_saved_at": None,
             "differences": [],
+            # 2026-12-27, the fingerprint. No block, so no fingerprint either.
+            "displayed_fingerprint": "absent",
         }}})
 
     def test_a_generator_refusal_writes_no_ledger_and_gives_the_reason(self):

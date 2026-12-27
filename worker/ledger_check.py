@@ -15,8 +15,12 @@ loader, which runs the same checks as `bean-check`, in this process.
 **Those whose books file has changed since this process last checked them**,
 by its modification time or the SHA-256 of its bytes, from 2026-12-27,
 `PROMPT_claude_code_2026-12-27_the_recheck.md`. A hand edit leaves `savedAt`
-alone, so keyed on that it reached the Dashboard only at the next restart. And
-**every client on the first run of the process**. The setting is read at
+alone, so keyed on that it reached the Dashboard only at the next restart.
+**Every client when anything in the charts folder changes**, from later the
+same day, `PROMPT_claude_code_2026-12-27_the_chart_in_the_key.md`: a ledger is
+generated from the books and the chart they name, and a republished chart
+moved nothing until a restart. And **every client on the first run of the
+process**. The setting is read at
 start, so the first run after it is turned on is a first run of the process;
 so is the first run after any restart, which costs well under a second.
 
@@ -190,9 +194,9 @@ class DisplayedTotalsUnreadable(ValueError):
 class State:
     """What this process has checked, by client, as the file it checked.
 
-    `seen` holds `_file_key()` per client: the books file's modification time
-    and the SHA-256 of its bytes. ~~the `savedAt` it checked~~ until
-    2026-12-27. `seen` is None until the first run, which is what makes the
+    `seen` holds, per client, `_file_key()` of its books file, the modification
+    time and the SHA-256 of its bytes, beside `_charts_key()` of the charts
+    folder, from 2026-12-27. ~~the `savedAt` it checked~~ until 2026-12-27. `seen` is None until the first run, which is what makes the
     first run take every client, whatever its file holds.
     """
 
@@ -559,6 +563,31 @@ def _file_key(books_file: Path):
     return (mtime, digest)
 
 
+def _charts_key(charts_dir: Path) -> tuple:
+    """The state of the charts folder as a whole, for every client's key.
+
+    Each file's path under the folder, modification time and the SHA-256 of its
+    bytes, sorted. 2026-12-27, `PROMPT_claude_code_2026-12-27_the_chart_in_the_key.md`.
+    **The folder and not the chart each client names**, because the name lives
+    inside the books file and `run()` does not parse it to decide. Any change
+    rechecks every client: charts are republished rarely and a full sweep is a
+    fraction of a second. A chart the books name and the folder lacks leaves
+    this the same from poll to poll, so it is not rechecked every poll, and its
+    arrival moves it. No folder is the empty tuple.
+    """
+    root = Path(charts_dir)
+    try:
+        files = sorted(p for p in root.rglob("*") if p.is_file())
+    except OSError:
+        return ()
+    key = []
+    for p in files:
+        file_key = _file_key(p)
+        if file_key is not None:
+            key.append((p.relative_to(root).as_posix(), file_key))
+    return tuple(key)
+
+
 def run(state: State, *, books_dir: Path, charts_dir: Path, ledger_dir: Path,
         result_path: Path, now=_utc_now) -> list[str]:
     """Check every client whose books changed. Returns the clients checked.
@@ -569,12 +598,14 @@ def run(state: State, *, books_dir: Path, charts_dir: Path, ledger_dir: Path,
     first = state.seen is None
     seen = {} if first else state.seen
     present = books_files(books_dir)
+    charts = _charts_key(charts_dir)
 
     checked = []
     for key, books_file in present.items():
-        file_key = _file_key(books_file)
-        if file_key is None:
+        books_key = _file_key(books_file)
+        if books_key is None:
             continue  # gone since it was listed; the next poll does not list it
+        file_key = (books_key, charts)
         if not first and key in seen and seen[key] == file_key:
             continue
         result = check_one(books_file, Path(charts_dir), Path(ledger_dir), now)

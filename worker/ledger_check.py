@@ -11,8 +11,12 @@ loader, which runs the same checks as `bean-check`, in this process.
 
 ## Which clients
 
-Those whose books' `savedAt` has moved since this process last checked them,
-and **every client on the first run of the process**. The setting is read at
+~~Those whose books' `savedAt` has moved since this process last checked them,~~
+**Those whose books file has changed since this process last checked them**,
+by its modification time or the SHA-256 of its bytes, from 2026-12-27,
+`PROMPT_claude_code_2026-12-27_the_recheck.md`. A hand edit leaves `savedAt`
+alone, so keyed on that it reached the Dashboard only at the next restart. And
+**every client on the first run of the process**. The setting is read at
 start, so the first run after it is turned on is a first run of the process;
 so is the first run after any restart, which costs well under a second.
 
@@ -184,10 +188,12 @@ class DisplayedTotalsUnreadable(ValueError):
 
 
 class State:
-    """What this process has checked, by client, as the `savedAt` it checked.
+    """What this process has checked, by client, as the file it checked.
 
-    `seen` is None until the first run, which is what makes the first run take
-    every client, including one whose books carry no `savedAt` at all.
+    `seen` holds `_file_key()` per client: the books file's modification time
+    and the SHA-256 of its bytes. ~~the `savedAt` it checked~~ until
+    2026-12-27. `seen` is None until the first run, which is what makes the
+    first run take every client, whatever its file holds.
     """
 
     def __init__(self):
@@ -531,6 +537,28 @@ def _write_results(path: Path, results: dict) -> None:
     os.replace(tmp, path)
 
 
+def _file_key(books_file: Path):
+    """What `run()` compares to decide whether a client has changed.
+
+    The file's modification time and the SHA-256 of its bytes, so a client is
+    rechecked when either moves. Never a value inside the file: a hand edit
+    leaves `savedAt` alone. The hash is there because the time alone misses
+    other bytes under the same time, which a restore from a backup can give.
+    A file that will not parse is keyed the same way, so it is reported once
+    and again only when it changes. A file that cannot be read keys on its time
+    alone. None where the file has gone.
+    """
+    try:
+        mtime = books_file.stat().st_mtime_ns
+    except OSError:
+        return None
+    try:
+        digest = hashlib.sha256(books_file.read_bytes()).hexdigest()
+    except OSError:
+        digest = None
+    return (mtime, digest)
+
+
 def run(state: State, *, books_dir: Path, charts_dir: Path, ledger_dir: Path,
         result_path: Path, now=_utc_now) -> list[str]:
     """Check every client whose books changed. Returns the clients checked.
@@ -544,17 +572,13 @@ def run(state: State, *, books_dir: Path, charts_dir: Path, ledger_dir: Path,
 
     checked = []
     for key, books_file in present.items():
-        try:
-            saved_at = json.loads(books_file.read_text(encoding="utf-8")).get("savedAt")
-        except Exception:
-            # Unreadable, so no savedAt. Keyed on the file's own modification
-            # time, so it is reported once and again only when the file changes,
-            # rather than refused and logged on every run.
-            saved_at = ("unreadable", books_file.stat().st_mtime_ns)
-        if not first and key in seen and seen[key] == saved_at:
+        file_key = _file_key(books_file)
+        if file_key is None:
+            continue  # gone since it was listed; the next poll does not list it
+        if not first and key in seen and seen[key] == file_key:
             continue
         result = check_one(books_file, Path(charts_dir), Path(ledger_dir), now)
-        seen[key] = saved_at
+        seen[key] = file_key
         state.results[key] = result
         checked.append(key)
         if result["outcome"] in (REFUSED, DIFFERS):

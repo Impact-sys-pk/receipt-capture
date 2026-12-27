@@ -622,6 +622,9 @@ def run(state: State, *, books_dir: Path, charts_dir: Path, ledger_dir: Path,
         seen.pop(k, None)
     state.seen = seen
 
-    if checked or gone or first:
+    # A result file that is not there is written too, 2026-12-27,
+    # `PROMPT_claude_code_2026-12-27_the_three_loose_ends.md`: deleted with
+    # nothing changed, it stayed gone until a restart.
+    if checked or gone or first or not Path(result_path).exists():
         _write_results(Path(result_path), state.results)
     return checked

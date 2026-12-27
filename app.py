@@ -458,7 +458,8 @@ def _write_pipeline_status(last_run: str, processed_today: int, review_count: in
 
 
 #: What the ledger check has seen in this process. Item 69. One for the life of
-#: the process, so a client is checked again only when its books are saved.
+#: the process, so a client is checked again only when its books file changes,
+#: by time or bytes, or anything in the charts folder changes.
 _LEDGER_STATE = ledger_check.State()
 
 

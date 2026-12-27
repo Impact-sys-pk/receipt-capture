@@ -148,5 +148,32 @@ class TheRecheckTest(Base):
         self.assertNotIn("Client_009", self.f.results()["clients"])
 
 
+class TheResultFileTest(Base):
+    """A deleted result file is written again at the next poll. 2026-12-27,
+    `PROMPT_claude_code_2026-12-27_the_three_loose_ends.md` part 2.
+
+    `run()` wrote the file only when it checked someone, something had gone, or
+    it was the first run, so a file deleted with nothing changed stayed gone until
+    a restart, and the Dashboard said the pipeline had not written it yet.
+    """
+
+    def test_a_deleted_result_file_is_written_again_at_the_next_poll(self):
+        self.f.save("Client_001")
+        self.f.save("Client_002")
+        self.f.run(self.state)
+        before = self.f.results()
+        self.f.result_path.unlink()
+        self.assertEqual(self.f.run(self.state), [], "a missing result file rechecked a client")
+        self.assertTrue(self.f.result_path.exists(), "the result file was not written again")
+        self.assertEqual(self.f.results(), before)
+
+    def test_a_result_file_that_is_there_is_not_rewritten_when_nothing_changed(self):
+        self.f.save("Client_001")
+        self.f.run(self.state)
+        with patch.object(ledger_check, "_write_results") as written:
+            self.assertEqual(self.f.run(self.state), [])
+        written.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
